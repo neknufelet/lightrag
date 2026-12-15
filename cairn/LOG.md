@@ -3,6 +3,10 @@
 本檔以逆時序記錄實質進展 —— 最新的一則放最上面、緊接在這一行下方。每則保持簡短：
 只放摘要與指標，結論沉澱進 `cairn/<topic>.md`。
 
+## 2026-12-15 · NAS 發布程式收進 repo
+
+`/usr/local/lib/lightrag/publish_lightrag_nas.py`（backup-cold.sh 呼叫的那支）整理成 `deploy/nas/publish_lightrag_nas.py`，過 ruff，加 `tests/test_publish_lightrag_nas.py`。行為不變；線上那份還是舊檔，要裝照 [backup-design](../docs/backup-design.md)〈NAS 發布程式〉（需 sudo）。
+
 ## 2026-11-01 · 入口檔改成 AGENTS.md，舊 standards 九條拿掉
 
 規則從 `CLAUDE.md` 搬進 `AGENTS.md`，`CLAUDE.md` 只剩一行 `@AGENTS.md`（各家 agent 都讀 AGENTS.md；Claude 遇到內容不同的 CLAUDE.md 會不讀 AGENTS.md）。

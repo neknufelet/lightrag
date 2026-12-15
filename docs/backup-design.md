@@ -215,6 +215,34 @@ repo 增量     3.162 GiB（壓縮後存 1.850 GiB）
 
 **第一次要傳全量，之後 restic 只傳差異**（內容去重），所以上限大只影響第一次。
 
+## NAS 發布程式：repo 裡的正本與安裝（2026-12-15 收進 repo）
+
+`scripts/backup-cold.sh` 最後一步用 `sudo -n python3 /usr/local/lib/lightrag/publish_lightrag_nas.py`
+把本機冷備份打包搬到 NAS（`/data/Learning_DB/lightrag-coldstage`）。這支程式以前只放在
+`/usr/local/lib`、不在 repo。**正本現在是 `deploy/nas/publish_lightrag_nas.py`**（放 `deploy/`
+是因為它跟 `deploy/systemd/` 一樣「寫在 repo、裝到系統路徑」；`scripts/` 是直接從 repo 跑的東西）。
+測試在 `tests/test_publish_lightrag_nas.py`。
+
+`/usr/local/lib/lightrag/` 是 root 的目錄，**改了 repo 不會自動上線**，要手動裝（需要 sudo）。
+裝之前先留舊版、並確認 backup-cold 沒在跑：
+
+```
+systemctl is-active lightrag-cold-backup.service        # 要不是 active
+sudo cp -a /usr/local/lib/lightrag/publish_lightrag_nas.py \
+           /usr/local/lib/lightrag/publish_lightrag_nas.py.bak-$(date +%Y%m%d)
+sudo install -o root -g root -m 755 \
+     /opt/stacks/rag_acoustic/app/deploy/nas/publish_lightrag_nas.py \
+     /usr/local/lib/lightrag/publish_lightrag_nas.py
+sudo diff /opt/stacks/rag_acoustic/app/deploy/nas/publish_lightrag_nas.py \
+          /usr/local/lib/lightrag/publish_lightrag_nas.py && echo 一致
+sudo python3 /usr/local/lib/lightrag/publish_lightrag_nas.py --help   # 能啟動、不碰 NAS
+```
+
+來源用部署那份 clone（先 `deploy-stack.py release` 讓它拿到已推上 origin 的 commit）。
+備份舊版的 `.bak-*` 檔確認新版跑過一次正式備份（看到 `NAS_VERIFIED`）後再刪。
+行為與舊檔一致（參數、檢查、錯誤訊息、`NAS_VERIFIED` 那行、離開碼）；2026-12-15 用假的
+findmnt 與 tmp 路徑把新舊兩支各跑一次，輸出逐字相同。
+
 ## 還沒做的
 
 - ⬜ **走一次還原**，確認「停掉、換回目錄、啟動」真的可行
