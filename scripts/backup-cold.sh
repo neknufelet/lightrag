@@ -162,12 +162,28 @@ elif [ "$FORCE" = "1" ]; then
 elif [ "$SKIP_NEEDS_DIR" = "1" ] && [ ! -d "$STAGE" ]; then
   # 戳記是那份複本的收據，不是複本。目錄不見了就得重建，別相信收據。
   log "指紋 $NOW_FP 沒變，但 $STAGE 不在 —— 重建還原點"
-elif [ -f "$STAMP" ] && [ "$NOW_FP" = "$(tr -d '[:space:]' < "$STAMP")" ]; then
+elif [ -f "$STAMP" ] && [ "$NOW_FP" = "$(tr -d '[:space:]' < "$STAMP")" ] && { [ "$STAGE_ONLY" = "1" ] || python3 -c '
+import json,pathlib,sys
+root=pathlib.Path("/data/Learning_DB/lightrag-coldstage")
+try:
+ r=json.loads((root/"latest-completed.json").read_text()); p=root/r["backup_dir"]
+ assert r["fingerprint"]==sys.argv[1] and (p/"backup.tar.gz").stat().st_size==r["bytes"] and (p/"manifest.json").is_file()
+except Exception:sys.exit(1)
+' "$NOW_FP"; }; then
   log "沒有新的抽取成果（指紋未變：$NOW_FP）"
   log "上次備份：$(date -r "$STAMP" '+%Y-%m-%d %H:%M' 2>/dev/null || echo 未知)"
   log "跳過 —— 不停機。要強制備份加 --force"
   trap - EXIT INT TERM
   exit 0
+fi
+
+# Do not stop production if NAS destination is unavailable.
+if [ "$STAGE_ONLY" != "1" ]; then
+  if [ "$(findmnt -n -t cifs -o FSTYPE -T /data/Learning_DB/lightrag-coldstage)" != "cifs" ] || [ ! -d /data/Learning_DB/lightrag-coldstage ]; then
+    trap - EXIT INT TERM
+    log "NAS CIFS destination unavailable; abort before stopping services"
+    exit 7
+  fi
 fi
 
 log "備份根目錄 $DB_ROOT（$(sudo du -sh "$DB_ROOT" 2>/dev/null | cut -f1)）"
@@ -196,7 +212,7 @@ log "複製到 $STAGE（排除 models/，那是可重下的權重快取）"
 sudo rm -rf "$STAGE"; sudo mkdir -p "$STAGE"
 T0=$(date +%s)
 sudo rsync -a --exclude='models/' "$DB_ROOT/" "$STAGE/" || fail "複製失敗"
-sudo chmod -R a+rX "$STAGE" 2>/dev/null
+# Preserve database ownership/modes; privileged archive publisher reads the stage.
 T1=$(date +%s)
 log "複製完成，$((T1-T0)) 秒"
 
@@ -234,41 +250,15 @@ if [ "$STAGE_ONLY" = "1" ]; then
   exit 0
 fi
 
-log "restic 上傳"
-PW=$(docker exec backrest sh -c 'cat /config/config.json' \
-     | python3 -c 'import sys,json;d=json.load(sys.stdin);print(next(r["password"] for r in d["repos"] if r["id"]=="rag-db"))' 2>/dev/null)
-if [ -z "${PW:-}" ]; then
-  fail "讀不到 restic 金鑰"
-else
-  printf '%s' "$PW" | docker exec -i backrest sh -c '
-    RESTIC_PASSWORD=$(cat) exec restic -r rclone:gdrive_LIH:restic_rag_db backup \
-      --tag lightrag-db --tag "ts:'"$TS"'" --host florian-dker /userdata'"$STAGE" \
-      2>&1 | tail -6 || fail "restic 上傳失敗"
-fi
-
-# ── 6. 驗快照真的在 repo 裡，然後才清暫存 ───────────────────────────
-# **清理必須在驗證之後**：驗不過就把複本留著，否則這一輪等於什麼都沒有。
-if [ -z "$FAILED" ]; then
-  got=$(printf '%s' "$PW" | docker exec -i backrest sh -c '
-          RESTIC_PASSWORD=$(cat) exec restic -r rclone:gdrive_LIH:restic_rag_db \
-            snapshots --tag "ts:'"$TS"'" --json' 2>/dev/null \
-        | python3 -c 'import sys,json;print(len(json.load(sys.stdin)))' 2>/dev/null || echo 0)
-  if [ "${got:-0}" -ge 1 ]; then
-    log "快照已在 repo（tag ts:$TS）"
-    # 指紋只在「快照確定進了 repo」之後才落地。順序反過來的話，上傳失敗會讓
-    # 下一次誤以為已經備過而跳過 —— 那正是這個開關最不該犯的錯。
-    if [ -n "$NOW_FP" ]; then
-      printf '%s\n' "$NOW_FP" > "$STAMP" && log "指紋已記錄（$NOW_FP）"
-    fi
-    [ "$KEEP_STAGE" = "1" ] || { sudo rm -rf "$STAGE"; log "暫存已清"; }
-  else
-    fail "repo 裡找不到剛才那個快照 —— 暫存保留在 $STAGE"
+# Complete local cold backup -> verified NAS copy. Cloud Sync handles Drive.
+log "將完成的本機冷備份封裝並複製到 NAS"
+if sudo -n python3 /usr/local/lib/lightrag/publish_lightrag_nas.py --stage "$STAGE" --timestamp "$TS" --fingerprint "$NOW_FP"; then
+  if [ -n "$NOW_FP" ]; then
+    printf '%s\n' "$NOW_FP" > "$STAMP" || { log "無法更新備份戳記；NAS 副本已存在"; exit 8; }
   fi
-fi
-
-if [ -n "$FAILED" ]; then
-  echo "冷備份失敗：$FAILED" >&2
-  log "FAILED: $FAILED"
+  [ "$KEEP_STAGE" = "1" ] || { sudo rm -rf "$STAGE"; log "NAS 已驗證，本機暫存已清"; }
+  log "完成：已存 NAS；GDrive 同步由 NAS Cloud Sync 負責，未在此驗證"
+else
+  log "NAS 複製失敗，本機冷備份保留在 $STAGE"
   exit 1
 fi
-log "完成"
