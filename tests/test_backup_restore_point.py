@@ -27,6 +27,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "backup-cold.sh"
 
@@ -235,6 +237,9 @@ def test_the_daily_backup_still_skips_on_an_unchanged_fingerprint(tmp_path: Path
     assert box.stopped_containers() == [], "指紋沒變卻停了容器"
 
 
+@pytest.mark.skipif(
+    not Path("/data/Learning_DB/lightrag-coldstage").is_dir(),
+    reason="備份腳本寫死要這個 NAS 目錄存在（不在就 exit 7），這台沒有或 NAS 沒掛上")
 def test_the_daily_backup_publishes_when_nas_has_no_record(tmp_path: Path) -> None:
     """只有本機戳記、NAS 上沒有完成紀錄 —— 不能跳過，要停機備份並發布。"""
     box = Sandbox(tmp_path)
