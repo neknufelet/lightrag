@@ -37,6 +37,8 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import intake_models  # noqa: E402
+import intake_ribbon  # noqa: E402
 import ledger  # noqa: E402
 import mineru_token  # noqa: E402
 import postprocess  # noqa: E402
@@ -2291,10 +2293,7 @@ class IntakeApp:
             # 2026-08-18 之前這裡直接自動放行，於是 PO 從 Zotero 丟一篇進來，
             # 它一路走到抽取，中間沒有任何地方停下來問他 —— 錢花在一個要被
             # 刪掉的舊庫上。消音會改變送去抽取的文字，先抽再改要重抽一次。
-            # ⚠ **不要把理由塞進 `reasons`。** 那一格是「這份教了我們什麼新東西」，
-            # 畫面會在旁邊印「決定會變成規則，套用到之後所有文件」—— 而「等你
-            # 確認」不是規則，是這一份的一次性關卡。2026-08-18 第一版塞在那裡，
-            # 畫面於是同時說「可以放行」與「等你確認」，PO 當場看不懂。
+            # 段落確認與處理計畫不同，不要混進 reasons。段落未確認前不得放行。
             # ⇒ 擋的理由由 `_public_job` 現算，不進 job 的簿記。
             hold = self._confirm_hold_reason(job.filename)
             if hold:
@@ -3544,6 +3543,39 @@ class IntakeApp:
             "labels": raw.get("labels"),
         }
 
+    def models_busy(self) -> bool:
+        with self._lock:
+            return self._busy() or any(j.status in _BUSY_STATUSES for j in self._jobs.values())
+
+    def save_models(self, payload: Mapping[str, object]) -> str:
+        def idle() -> None:
+            if self.models_busy():
+                raise IntakeError("有論文正在處理，請完成後再換模型。", 409)
+            try:
+                health = self.client.request("/health", timeout=8)
+            except (OSError, ValueError):
+                raise IntakeError("無法確認索引狀態，暫停切換。", 503) from None
+            if health.get("pipeline_busy") is not False:
+                raise IntakeError("索引狀態忙碌或不明，請稍後再試。", 409)
+
+        def check_reader(expected: str) -> None:
+            health = self.client.request("/health", timeout=8)
+            if _as_mapping(health.get("configuration")).get("llm_model") != expected:
+                raise intake_models.ModelError("服務未載入指定型號。")
+
+        # 設定檔與 MinerU 共用，且不能在測試與套用之間排入新工作。
+        with self._token_lock, self._lock:
+            try:
+                changed = intake_models.apply(self.repo, payload, idle, check_reader)
+            except intake_models.ModelError as exc:
+                raise IntakeError(str(exc), 409) from None
+            except (OSError, ValueError):
+                raise IntakeError("無法讀寫模型設定，請檢查設定檔。", 500) from None
+            self.environment.update(changed)
+            if isinstance(self.runner, SubprocessRunner):
+                self.runner.environment.update(changed)
+        return "測試通過，已更新模型設定。請同步更新伺服器的加密備份。"
+
     def save_mineru_token(self, raw: object) -> str:
         """驗證通過才寫進 `.env`。回傳給使用者看的一句話。
 
@@ -4097,7 +4129,7 @@ def _render_candidate_row(candidate: Mapping[str, object]) -> str:
         "<div class='row'>"
         f"<span class='nm' title='{_esc(filename)}'>{_esc(filename)}</span>"
         f"<span style='display:flex;gap:6px'>{remove}{split_link}"
-        f"<button data-act='parse' data-id='{candidate_id}'>只解析</button></span>"
+        f"<button data-act='parse' data-id='{candidate_id}'>開始解析</button></span>"
         f"<span class='sub'><span>{_esc(source)}</span>"
         f"<span>{_format_size(candidate.get('size'))}</span>"
         # 頁數排在大小後面：大小回答不了「要不要切章」（9.7 MiB 可能是 13 頁的
@@ -4129,7 +4161,7 @@ def _render_parse_all(candidates: Sequence[Mapping[str, object]]) -> str:
         f"<button data-act='parse-all' data-id='{_esc(ids)}'>"
         f"全部解析（{len(candidates)} 份）</button>"
         "<span class='sub'><span>一次排隊、依序跑</span>"
-        "<span>計畫乾淨的會自動放行，要你看的會停在「等你看」</span></span>"
+        "<span>一般文件會自動放行，有疑點的文件會留在「待審核」</span></span>"
         "</div>"
     )
 
@@ -4232,6 +4264,10 @@ def _render_section(key: str, title: str, rows: Sequence[Mapping[str, object]],
     """
     body = "".join(renderer(row) for row in rows)
     body = prefix + body if body else "<div class='empty'>沒有</div>"
+    if key == "completed" and rows:
+        body = ("<div class='search-line'><input class='search' type='search' "
+                "id='catalog-search' aria-label='搜尋已入庫文件' placeholder='搜尋篇名、年份或文獻代碼'>"
+                "<output id='found' aria-live='polite'></output></div>" + body)
     attr = " open" if open_default else ""
     # **收起來的時候也要看得出「其中幾件只是在排隊」。**
     # worker 是循序的（一次一件），所以「處理中 15」在畫面上長得像 15 件都在動，
@@ -4298,7 +4334,7 @@ def _render_convergence(convergence: Mapping[str, object], links: Mapping[str, o
     return (
         "<div class='topbar'>"
         "<div class='topbar-main'><p class='eyebrow'>收斂狀態</p>"
-        "<h1>這批還在教我們東西嗎</h1>"
+        "<h2>規則使用情況</h2>"
         f"<p>{_esc(verdict)}</p></div>"
         "<div class='stats'>"
         # ⚠ **三個數字數的不是同一種東西**，所以單位一定要寫出來。
@@ -4354,11 +4390,12 @@ def _render_plan(job: Mapping[str, object] | None) -> str:
     if job is None:
         return (
             "<div class='stage-body'><p class='eyebrow'>處理計畫</p>"
-            "<h2>左邊挑一份，先只解析</h2>"
-            "<p class='meta'>解析完會在這裡列出它打算怎麼處理，"
-            "確認過才會有放行動作。</p>"
-            "<p class='hint'>先花小錢解析看清楚，再花十幾分鐘抽取的大錢 ——"
-            "這一步不能跳過。</p></div>"
+            "<h2>從收件匣開始</h2>"
+            "<p>加入 PDF 後，可以先切章，或直接開始解析。"
+            "解析前會自動建立還原點，期間索引服務會短暫暫停。</p>"
+            "<p class='hint'>一般文件會自動放行。需要確認時，選取文件就能查看原因與處理計畫。</p>"
+            "<div class='acts'><a class='btn' href='#catalog'>搜尋已入庫文件</a>"
+            "<a class='btn' href='/settings'>模型設定</a></div></div>"
         )
     metrics = job.get("metrics") if isinstance(job.get("metrics"), dict) else {}
     if not isinstance(metrics, dict):
@@ -4379,12 +4416,11 @@ def _render_plan(job: Mapping[str, object] | None) -> str:
             detail = details[index] if index < len(details) else ""
             extra = f"<small>{_esc(detail)}</small>" if detail else ""
             items.append(f"<li>{_esc(reason)}{extra}"
-                         "<em>決定會變成規則，套用到之後所有文件</em></li>")
+                         "<em>這次的放行只適用於這份文件</em></li>")
         teach = (f"<div class='teach'><b>有 {len(reasons)} 件沒見過的</b>"
                  f"<ul>{''.join(items)}</ul></div>")
     else:
-        teach = ("<div class='teach ok'><b>沒有。全部命中既有規則</b>"
-                 "<ul><li>處理方式與前面幾份相同，沒有需要你決定的事。</li></ul></div>")
+        teach = ""
 
     hold = str(job.get("confirm_hold") or "")
     if status == "planned" and hold:
@@ -4392,7 +4428,7 @@ def _render_plan(job: Mapping[str, object] | None) -> str:
         # 而且畫面同時說「可以放行」與「等你確認」—— 2026-08-18 PO 當場看不懂。
         # 這裡改成把他送去該去的地方。
         link = _esc(job.get("confirm_link") or "/confirm")
-        acts = (f"<a class='go' href='{link}'>去確認這 一份 →</a>"
+        acts = (f"<a class='go' href='{link}'>確認這份文件</a>"
                 f"<button data-act='return' data-id='{job_id}'>跳過</button>")
     elif status == "planned" and decision == "clean":
         acts = (f"<button class='go' data-act='admit' data-id='{job_id}'>放行 · 修補並索引</button>"
@@ -4426,12 +4462,11 @@ def _render_plan(job: Mapping[str, object] | None) -> str:
         "<div class='stage-body'><p class='eyebrow'>處理計畫</p>"
         f"<h2>{_esc(job.get('filename', ''))}</h2>"
         f"<p class='meta'>{' · '.join(head)}</p>"
-        # 停在這裡的原因寫在最上面，不要混進「教了我們什麼新東西」那一格 ——
-        # 那一格旁邊印著「決定會變成規則」，而這是這一份的一次性關卡。
+        # 段落確認是這份文件的一次性關卡，和機械計畫的問題分開。
         + (f"<p class='banner'>⏸ {_esc(hold)}</p>" if hold else "")
-        + "<h3>這份有沒有教我們新東西</h3>"
-        f"{teach}"
-        "<h3>打算怎麼處理</h3><div class='grid'>"
+        + teach
+        + (f"<div class='acts'>{acts}</div>" if hold else "")
+        + "<h3>處理內容</h3><div class='grid'>"
         f"<div class='cell'><div class='k'>消音</div>"
         f"<div class='v'>{_esc(metrics.get('mute', 0))}<small>處</small></div></div>"
         f"<div class='cell'><div class='k'>空表格</div>"
@@ -4446,10 +4481,11 @@ def _render_plan(job: Mapping[str, object] | None) -> str:
         f"<tr><td>解析選項</td><td class='val'>{_esc(metrics.get('parse_options', '未取得'))}</td></tr>"
         f"<tr><td>漏詞率</td><td class='val'>{_esc(leakage_text)}</td></tr>"
         "</tbody></table>"
-        f"<div class='acts'>{acts}</div>"
-        "<p class='hint'>放行會寫入磁碟並開始抽取。寫入前原始檔會自動備份，可以還原；"
-        "<b>但抽取進索引之後，撤銷是「刪掉重跑」不是「還原」。</b></p>"
-        "</div>"
+        + ("" if hold else f"<div class='acts'>{acts}</div>")
+        + ("<p class='hint'>放行後會寫入磁碟並開始抽取。寫入前會備份原始檔。"
+           "<b>建立索引後，若要撤銷，必須刪除索引資料再重新處理。</b></p>"
+           if status == "planned" else "")
+        + "</div>"
     )
 
 
@@ -4484,7 +4520,7 @@ a:hover{text-decoration:underline}
 .topbar-main{flex:1 1 320px;min-width:0}
 .eyebrow{margin:0 0 2px;font-family:var(--mono);font-size:10.5px;letter-spacing:.12em;
   text-transform:uppercase;color:var(--ink-3)}
-.topbar h1{margin:0;font-size:17px;font-weight:640;letter-spacing:-.01em}
+.topbar h2{margin:0;font-size:17px;font-weight:640;letter-spacing:-.01em}
 .topbar p{margin:4px 0 0;color:var(--ink-2);font-size:13.5px}
 .stats{display:flex;gap:20px;flex:0 0 auto}
 .stats div{min-width:72px}
@@ -4676,7 +4712,7 @@ document.querySelectorAll('[data-act]').forEach(b => b.onclick = () => {
 const OPEN = 'intake.open';
 const opened = new Set(JSON.parse(sessionStorage.getItem(OPEN) || '[]'));
 document.querySelectorAll('details[data-sec]').forEach(d => {
-  if (opened.size) d.open = opened.has(d.dataset.sec);
+  if (opened.size) d.open = d.open || opened.has(d.dataset.sec);
   d.addEventListener('toggle', () => {
     const now = [...document.querySelectorAll('details[data-sec]')]
       .filter(x => x.open).map(x => x.dataset.sec);
@@ -4729,7 +4765,7 @@ window.addEventListener('beforeunload', saveScroll);
 /* 上傳：拖到頁面任何地方都收 */
 const veil = document.getElementById('veil');
 const uplog = document.getElementById('uplog');
-let depth = 0;
+let depth = 0, uploading = false, uploadError = false;
 const say = (msg, cls) => {
   const el = document.createElement('div');
   el.textContent = msg; if (cls) el.className = cls;
@@ -4737,6 +4773,8 @@ const say = (msg, cls) => {
 };
 const mb = n => (n / (1024 * 1024)).toFixed(1) + ' MB';
 const send = async (files) => {
+  if (uploading) { say('上一批仍在上傳，請稍後再加入。','bad'); return; }
+  uploading = true;
   let ok = 0;
   for (const f of files) {
     /* **先出聲再開始傳。** 一本 20 MB 的教科書要傳好幾秒，這幾秒之內畫面全靜，
@@ -4760,11 +4798,18 @@ const send = async (files) => {
         + '大檔要傳幾秒鐘，傳的時候**不要重新整理、不要換頁**，等這行字變成「收下」再動。', 'bad');
     }
   }
-  if (ok) setTimeout(() => location.reload(), 700);
+  uploading = false;
+  if (ok !== files.length) uploadError = true;
+  if (uploadError) {
+    const refresh = document.createElement('button');
+    refresh.textContent = '重新整理收件匣';
+    refresh.onclick = () => { if(!uploading) location.reload(); };
+    uplog.append(refresh);
+  } else if (ok && !tokenInput?.value) location.reload();
 };
 ['dragenter','dragover'].forEach(ev => document.addEventListener(ev, e => {
   if (!e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
-  e.preventDefault(); depth++; veil.classList.add('on');
+  e.preventDefault(); if (ev === 'dragenter') depth++; veil.classList.add('on');
 }));
 ['dragleave','drop'].forEach(ev => document.addEventListener(ev, e => {
   e.preventDefault(); depth = Math.max(0, depth - (ev === 'drop' ? depth : 1));
@@ -4781,7 +4826,11 @@ document.addEventListener('drop', e => {
     + '請先把檔案存到電腦裡，再從檔案總管拖進來，或直接用上面的「選擇檔案」。', 'bad');
 });
 const picker = document.getElementById('picker');
-if (picker) picker.onchange = () => { if (picker.files.length) send(picker.files); };
+if (picker) picker.onchange = () => {
+  if (picker.files.length) send(Array.from(picker.files));
+  picker.value = '';
+};
+document.getElementById('pick-pdf')?.addEventListener('click', () => picker.click());
 
 /* 換 MinerU token。**不 reload**（結果要留在畫面上），送出後不論成敗都清掉欄位。 */
 const tokenForm = document.getElementById('mineru-token');
@@ -4813,14 +4862,15 @@ if (document.body.dataset.running === '1') {
   const seen = document.body.dataset.sig;
   setInterval(async () => {
     try {
-      const s = await (await fetch('/api/state')).json();
+      const s = await (await fetch('/api/intake-counts')).json();
       const sec = s.sections || {};
       const sig = [s.health && s.health.running ? 1 : 0,
                    ...['selection','parsing','review','in_progress','completed','failed','skipped']
-                     .map(k => (sec[k] || []).length)].join('.');
+                     .map(k => sec[k] || 0)].join('.');
       /* 正在貼 token 時不要把畫面抽掉。 */
       const typing = tokenInput && (tokenInput.value || document.activeElement === tokenInput);
-      if (sig !== seen && !typing) { saveScroll(); location.reload(); }
+      if (sig !== seen && !typing && !uploading && !uploadError
+          && !document.getElementById('catalog-search')?.value && !tokenForm?.querySelector('button:disabled')) { saveScroll(); location.reload(); }
     } catch (_) { /* 網路瞬斷不該把畫面弄壞，下一輪再試 */ }
   }, 3000);
 }"""
@@ -5047,7 +5097,7 @@ def _confirm_page(fragment: str) -> str:
         "<!doctype html>\n"
         "<html lang='zh-Hant'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
-        "<title>確認清單</title><style>" + CSS + CONFIRM_CSS + "</style></head>"
+        "<title>確認清單</title><style>" + CSS + CONFIRM_CSS + intake_ribbon.CSS + "</style></head>"
         "<body><main>" + fragment + "</main>"
         "<script>" + CONFIRM_JS + "</script></body></html>"
     )
@@ -5063,7 +5113,7 @@ def _chapter_page(fragment: str) -> str:
         "<!doctype html>\n"
         "<html lang='zh-Hant'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
-        "<title>切這本書</title><style>" + CSS + CHAPTER_CSS + "</style></head>"
+        "<title>切這本書</title><style>" + CSS + CHAPTER_CSS + intake_ribbon.CSS + "</style></head>"
         "<body><main>" + fragment + "</main>"
         "<script>" + CHAPTER_JS + "</script></body></html>"
     )
@@ -5089,6 +5139,9 @@ def render_html(state: Mapping[str, object], selected_job_id: str | None = None)
     in_progress, completed, selection = sec("in_progress"), sec("completed"), sec("selection")
     skipped = sec("skipped")
 
+    if not selected_job_id and review:
+        selected = review[0]
+        selected_job_id = str(selected.get("job_id") or "")
     # foreign 的列已經在 state() 依知識庫狀態分進各節了，這裡只取錯誤訊息。
     foreign_error = state.get("foreign_error")
     health = state.get("health") if isinstance(state.get("health"), dict) else {}
@@ -5105,9 +5158,8 @@ def render_html(state: Mapping[str, object], selected_job_id: str | None = None)
     pending = state.get("confirm_pending")
     confirm_link = ""
     if isinstance(pending, int) and pending > 0:
-        confirm_link = (f"<div class='banner'>還有 <b>{pending}</b> 份要你確認"
-                        "（機器不敢決定哪幾段該不該進知識庫）"
-                        "　<a class='btn' href='/confirm'>去確認 →</a></div>")
+        confirm_link = (f"<div class='banner'>有 <b>{pending}</b> 份文件需要核對段落。"
+                        "　<a class='btn' href='/confirm'>查看確認清單</a></div>")
 
     token_state = state.get("mineru_token")
     if isinstance(token_state, dict) and token_state.get("rejected"):
@@ -5222,45 +5274,62 @@ def render_html(state: Mapping[str, object], selected_job_id: str | None = None)
                            if row.get("job_id") else _render_foreign_row(row))
     queue = (
         _render_section("selection", "收件匣", selection, _render_candidate_row,
-                        prefix=_render_parse_all(selection))
+                        open_default=bool(selection), prefix=_render_parse_all(selection))
         + _render_section("parsing", "解析中", parsing, job_row,
                           open_default=bool(parsing))
         # 有東西才展開。原本是無條件 `True`，理由是「這節唯一需要你動腦」——
         # 但計畫判定 clean 會自動放行（裁決 4eacaea），所以常態下它是空的，
         # 於是畫面上永遠張著一節寫著「沒有」的區塊，佔版面又什麼都沒說。
-        + _render_section("review", "等你看", review, job_row, open_default=bool(review))
+        + _render_section("review", "待審核", review, job_row, open_default=bool(review))
         + _render_pending_groups(state.get("pending_by_reason"))
         + _render_section("in_progress", "處理中", in_progress, any_row,
                           open_default=bool(in_progress))
-        + _render_section("completed", "已進知識庫", completed, any_row)
+        + _render_section("completed", "已入庫", completed, any_row)
         + _render_section("skipped", "已跳過", skipped, job_row,
                           open_default=bool(skipped))
         + _render_section("failed", "失敗", failed, any_row,
                           open_default=bool(failed))
     )
 
+    counts = {k: len(sec(k)) for k in (*intake_ribbon.STEPS, "failed")}
+    convergence = state.get("convergence") if isinstance(state.get("convergence"), dict) else {}
     return (
-        "<!doctype html>\n"
-        "<html lang='zh-Hant'><head><meta charset='utf-8'>"
+        "<!doctype html>\n<html lang='zh-Hant'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
-        "<title>進料審核台</title><style>" + CSS + "</style></head>"
-        f"<body data-running='{1 if running else 0}' data-sig='{_esc(signature)}'>"
+        "<title>進料審核台</title><style>" + CSS + intake_ribbon.CSS + "</style></head>"
+        f"<body data-running='{1 if running else 0}' data-sig='{_esc(signature)}' "
+        f"data-selected='{int(bool(selected))}'>"
+        "<canvas aria-hidden='true' id='horizon'></canvas>"
         "<div id='veil'>放開就收下</div><main>"
-        + _render_convergence(
-            state.get("convergence") if isinstance(state.get("convergence"), dict) else {},
-            links)
-        + _render_now_running(jobs)
-        + warn_html
+        + intake_ribbon.mast()
+        + intake_ribbon.lead(counts, pending if isinstance(pending, int) else 0, bool(foreign_error))
+        + _render_now_running(jobs) + warn_html
         + "<div class='layout'>"
         + f"<div class='queue'>{queue}</div>"
-        + f"<div class='stage'>{_render_plan(selected)}</div>"
-        + "</div>"
-        + "<div class='dropzone'>把 PDF <b>拖到這一頁的任何地方</b>，或"
-          "<label for='picker'>選擇檔案</label>"
-          "<input id='picker' type='file' accept='application/pdf' multiple>"
-          "<div id='uplog'></div></div>"
+        + f"<div class='stage'>{_render_plan(selected)}</div></div>"
+        + "<details class='monitor'" + (" open" if convergence.get("warning") else "")
+        + "><summary>收斂狀態與服務連結</summary>"
+        + _render_convergence(convergence, links) + "</details>"
         + _render_token_box(token_state)
-        + "</main><script>" + JS + "</script></body></html>"
+        + "</main><script>" + JS + "\n" + intake_ribbon.JS + "</script></body></html>"
+    )
+
+
+def intake_counts(state: Mapping[str, object]) -> dict[str, object]:
+    """輪詢只送工作狀態與節數，不傳文件清單和內文。"""
+    return {"health": {"running": bool(_as_mapping(state.get("health")).get("running"))},
+            "sections": {k: len(v) for k, v in _as_mapping(state.get("sections")).items()
+                         if isinstance(v, list)}}
+
+
+def render_settings(environment: Mapping[str, str], busy: bool) -> str:
+    return (
+        "<!doctype html><html lang='zh-Hant'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+        "<title>模型設定</title><style>" + CSS + intake_ribbon.CSS + "</style></head>"
+        "<body><canvas id='horizon' aria-hidden='true'></canvas><main>"
+        + intake_ribbon.settings_body(intake_models.menu(environment), busy)
+        + "</main><script>" + intake_ribbon.JS + "</script></body></html>"
     )
 
 
@@ -5291,6 +5360,12 @@ def make_handler(app: IntakeApp) -> type[BaseHTTPRequestHandler]:
             try:
                 if parsed.path == "/health":
                     self._json(app.health())
+                    return
+                if parsed.path == "/settings":
+                    self._html(render_settings(load_env(app.repo), app.models_busy()))
+                    return
+                if parsed.path == "/api/intake-counts":
+                    self._json(intake_counts(app.state()))
                     return
                 if parsed.path == "/api/state":
                     self._json(app.state())
@@ -5367,6 +5442,10 @@ def make_handler(app: IntakeApp) -> type[BaseHTTPRequestHandler]:
                     self._json({"status": "ok", "filename": saved.name}, 201)
                     return
                 payload = _json_body(self)
+                if parsed.path == "/api/models":
+                    _require_same_origin(self)
+                    self._json({"status": "ok", "message": app.save_models(payload)})
+                    return
                 if parsed.path == "/api/mineru-token":
                     _require_same_origin(self)
                     self._json({"status": "ok",

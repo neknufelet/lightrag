@@ -90,6 +90,11 @@ PUBLISHED_SERVICES: tuple[tuple[str, str | None, int], ...] = (
 # 兩個方向的嚴重程度差很多，所以只放寬這一邊：範本漏寫實機有的鍵（`only_live`）
 # 永遠是紅燈，2026-08-08 就是那樣掉了 MAX_TOTAL_TOKENS 與四個 RERANK_*。
 ENV_KEYS_OPTIONAL_IN_LIVE: frozenset[str] = frozenset({
+    # 沒有指定候選時，9710 只顯示原型號，不能寫入。
+    "INTAKE_LLM_MODEL_OPTIONS",
+    "INTAKE_PP_EYE_A_MODEL_OPTIONS",
+    "INTAKE_PP_EYE_B_MODEL_OPTIONS",
+    "INTAKE_PP_EYE_C_MODEL_OPTIONS",
     "INTAKE_SOURCES",   # 留空＝不掃描任何來源，intake.py:494 會明確警告而非誤報空
     "INFINITY_PORT",    # compose 寫 ${INFINITY_PORT:-7997}
     # 眼睛 A（轉錄者）2026-08-09 從抽取 LLM 拆出來。不設時 fallback 回

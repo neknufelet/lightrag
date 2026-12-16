@@ -11,6 +11,8 @@ summary: "只放這一輪。順序與完成判準在 goal.md，這裡是它的�
 
 # NEXT — 現在這一輪要做什麼
 
+- 驗收 [9710 Ribbon 進料台與模型選單](intake-ribbon.md)（Orca #100，12th 本機分支 `feat/intake-ribbon`，未部署）→ 先核准 dker 隔離測試，Linux 回歸通過後再依核准範圍發布，確認線上頁面和模型切換。
+
 **這裡只放「現在」。** 不擋這一輪的搬去 [BACKLOG](BACKLOG.md)。
 
 > 2026-08-19 分家：PO 打開看到 49 條以為都是接下來，實際擋著上線的只有幾條。

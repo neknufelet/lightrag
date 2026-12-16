@@ -965,7 +965,7 @@ def test_polling_signature_sections_match_between_python_and_javascript(tmp_path
 
     # 從前端嵌入的 JS 抽出 polling 使用的 section 名單
     m_js_secs = re.search(
-        r"\.\.\.\[([a-zA-Z0-9_', ]+)\]\s*\.map\(k\s*=>\s*\(sec\[k\]\s*\|\|\s*\[\]\)\.length\)",
+        r"\.\.\.\[([a-zA-Z0-9_', ]+)\]\s*\.map\(k\s*=>\s*sec\[k\]\s*\|\|\s*0\)",
         html,
     )
     assert m_js_secs is not None, "找不到前端 JS 的 polling signature 邏輯"
@@ -973,9 +973,11 @@ def test_polling_signature_sections_match_between_python_and_javascript(tmp_path
     keys = [k.strip().strip("'\"") for k in raw_keys.split(",")]
 
     # 模擬前端 JS 的計算邏輯
-    sec = state.get("sections") or {}
-    sig_parts = [1 if (state.get("health") or {}).get("running") else 0]
-    sig_parts.extend(len(sec.get(k, [])) for k in keys)
+    from intake import intake_counts
+    polled = intake_counts(state)
+    sec = polled["sections"]
+    sig_parts = [1 if polled["health"]["running"] else 0]
+    sig_parts.extend(sec.get(k, 0) for k in keys)
     computed_sig = ".".join(str(x) for x in sig_parts)
 
     assert computed_sig == seen, (
