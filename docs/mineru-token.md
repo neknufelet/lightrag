@@ -39,6 +39,15 @@ token，經 `--env-file` 帶進那一次執行。所以有解析在跑時也能�
 - **kbapi 容器裡的 `/app/.env`。** 它是單一檔案掛載，原子寫入換掉檔案之後容器
   看到的還是舊檔。kbapi 不用 MinerU token。
 
+## 換完之後每日檢查可能亮紅燈
+
+`deploy-stack.py freshness` 問 compose 哪些容器需要重建，而 compose 會把 `env_file`
+的內容算進去。所以換完 token，`lightrag` 容器很可能被列為「設定與現在的 compose
+不符」，那一盞是擋流程的紅。這是依 `deploy-stack.py` 的說明推的，**還沒在實機驗過**。
+
+消掉它：沒有抽取在跑時，在 stack 目錄執行 `docker compose up -d lightrag`
+（LightRAG 會重啟，查詢暫時打不到）。審核台不替你做這件事。
+
 ## `.env.sops` 沒跟上怎麼辦
 
 審核台**不替你加密、不提交**：`.env.sops` 屬於 `/opt/stacks` repo，讓一個沒有登入的

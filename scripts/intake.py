@@ -3569,7 +3569,9 @@ class IntakeApp:
                 raise IntakeError(
                     f"沒有存：讀寫 .env 失敗（{type(exc).__name__}）", 500) from None
         LOGGER.info("MinerU token 已更換")
-        message = "驗證通過，已儲存。下一次解析就用新的 token，不用重啟。"
+        message = ("驗證通過，已儲存。下一次解析就用新的 token，不用重啟。"
+                   "LightRAG 容器本身還帶著舊值，重建之前每日檢查的"
+                   "「跑著的是不是最新的碼」可能亮紅燈。")
         if mineru_token.sops_is_stale(env_path):
             message += "加密副本 .env.sops 還沒跟上。"
         return message

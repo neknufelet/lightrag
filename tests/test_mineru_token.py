@@ -424,8 +424,10 @@ def test_a21_fails_without_a_token() -> None:
 def test_the_daily_banner_names_the_token(tmp_path: Path) -> None:
     levels = load("check_levels", "check-levels.py")
     report = tmp_path / "compat.json"
-    report.write_text(json.dumps(
-        [{"id": "A-21", "ok": False, "detail": mt.REJECTED_TEXT}]), encoding="utf-8")
+    # 形狀從 compat-check 自己的 Result 來（它的 `--json` 就是 `__dict__` 清單）。
+    compat = load("compat_check", "compat-check.py")
+    row = compat.Result("A-21", "soft", "token", False, mt.REJECTED_TEXT)
+    report.write_text(json.dumps([row.__dict__]), encoding="utf-8")
     done = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "check-levels.py"), "--at", "now",
          "--commit", "c", "--rc", "compat=5", "--report", f"compat={report}"],
