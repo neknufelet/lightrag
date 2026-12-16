@@ -1,6 +1,10 @@
 {
- "docs_scanned": 259,
- "hits": {},
+ "docs_scanned": 472,
+ "hits": {
+  "KFTSLFG8 2024 - Meta-structure based on coupled resonators for low-frequency broadband sound absorption": {
+   "\\tilde{Z}": 1
+  }
+ },
  "unparsed_frac": 0,
- "workspace": "acoustics_v2"
+ "workspace": "rag_acoustic"
 }
