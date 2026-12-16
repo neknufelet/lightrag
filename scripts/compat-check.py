@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mineru_token  # noqa: E402
 from mineru_common import add_workspace_arg, load_env, postgres_container  # noqa: E402
 from pp import eyes  # noqa: E402
 from pp.docctx import (  # noqa: E402
@@ -590,26 +591,12 @@ class Checker:
 
         @self.check(
             "A-21", "soft",
-            f"MinerU token 到期日（低於 {MINERU_TOKEN_SOFT_FAIL_DAYS} 天升級警報）",
+            f"MinerU token 現在可用（JWT 看到期日，低於 {MINERU_TOKEN_SOFT_FAIL_DAYS} "
+            "天升級警報；其他實打一次）",
         )
-        def _() -> tuple[bool, str, dict]:
-            import base64
-            import time
-            env = load_env(REPO)
-            tok = env.get("MINERU_API_TOKEN", "")
-            if not tok or tok.count(".") != 2:
-                return False, "找不到或格式不對", {}
-            pl = tok.split(".")[1]
-            pl += "=" * (-len(pl) % 4)
-            exp = json.loads(base64.urlsafe_b64decode(pl))["exp"]
-            days = (exp - time.time()) / 86400
-            ok = days >= MINERU_TOKEN_SOFT_FAIL_DAYS
-            return ok, (f"{time.strftime('%Y-%m-%d', time.localtime(exp))}，剩 {days:.0f} 天"
-                        + ("" if ok else " —— 整批解析要 6–10 小時，中途過期會讓後半批全滅")), {
-                            "days": days,
-                            "soft_fail_below_days": MINERU_TOKEN_SOFT_FAIL_DAYS,
-                            "expires_at": exp,
-                        }
+        def _() -> tuple[bool | None, str, dict]:
+            return mineru_token.assess(
+                load_env(REPO), soft_fail_days=MINERU_TOKEN_SOFT_FAIL_DAYS)
 
         @self.check("A-27", "hard", "對外發佈的埠從宿主打得到（不是「容器在跑」）")
         def _() -> tuple[bool, str, dict]:

@@ -31,6 +31,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mineru_token  # noqa: E402
 from mineru_common import add_workspace_arg, load_env  # noqa: E402
 from pp.oracle import Oracle, OracleError, container_for  # noqa: E402
 from pp.paths import ContainerPaths, DataPaths, configured_data_root  # noqa: E402
@@ -123,6 +124,12 @@ def main() -> int:
     # 照樣寫進去且 is_bundle_valid 通過。也就是說**訊息是假的失敗**：照著它重跑
     # 會再付一次 MinerU 的錢，而且看不出上一次其實成功了。
     o = Oracle(container=container_for(ws), timeout=a.timeout)
+    # **token 用 `.env` 現在的值，不用容器建立時吃到的那一份。** 容器的環境變數
+    # 要重建才會換；這裡經 `--env-file` 蓋過去，換完 token 下一次解析就生效。
+    # ⚠ 只從 `.env` 檔拿，不看 os.environ —— 審核台傳下來的是它啟動時的舊值。
+    token = env.get(mineru_token.KEY, "")
+    overrides = {mineru_token.KEY: token} if token else None
+
     ok = bad = 0
     for pdf in todo:
         # compose 的兩個 mount 對齊為：宿主 DATA_ROOT/inputs/<ws> →
@@ -136,7 +143,7 @@ def main() -> int:
         c_raw = container.parsed_bundle_dir(ws, pdf.name)
         print(f"\n→ {pdf.name}")
         try:
-            r = o.py_argv(_SNIPPET, [str(c_src), str(c_raw), pdf.name])
+            r = o.py_argv(_SNIPPET, [str(c_src), str(c_raw), pdf.name], env=overrides)
         except OracleError as e:
             print(f"   ✗ 容器呼叫失敗：{e}")
             bad += 1
@@ -147,7 +154,10 @@ def main() -> int:
             print(f"   ✓ {why}")
         else:
             bad += 1
-            print(f"   ✗ {r.get('error')}")
+            error = str(r.get("error"))
+            if token:
+                error = error.replace(token, "<token 已遮蔽>")
+            print(f"   ✗ {error}")
 
     print(f"\n{'-'*60}\n完成 {ok} 份、失敗 {bad} 份")
     if ok:

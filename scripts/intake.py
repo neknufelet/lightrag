@@ -14,6 +14,7 @@ import argparse
 import concurrent.futures
 import hashlib
 import html
+import ipaddress
 import json
 import logging
 import math
@@ -37,6 +38,7 @@ from typing import Literal, Protocol
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ledger  # noqa: E402
+import mineru_token  # noqa: E402
 import postprocess  # noqa: E402
 from chapters.pdf_splitter import extract_pages, read_page_count, read_toc  # noqa: E402
 from chapters.picker_html import render_picker  # noqa: E402
@@ -1609,6 +1611,9 @@ class IntakeApp:
         self._index_cache: tuple[float, dict[str, str], str | None] | None = None
         # 這一批的還原點狀態，給畫面看。None = 這次開機還沒建過。
         self._restore_point: dict[str, object] | None = None
+        # 驗證要打一次 MinerU；測試換成假的。鎖讓兩個分頁同時按儲存時排隊。
+        self.token_probe: mineru_token.Probe = mineru_token.probe
+        self._token_lock = threading.Lock()
         self._ensure_directories()
         self._recover_active_jobs()
 
@@ -2213,6 +2218,9 @@ class IntakeApp:
             self._append_operation(job, "只解析", result)
             if not result.ok:
                 job.error = result.error or "只解析失敗"
+                if mineru_token.is_parse_rejection(f"{result.output}\n{result.error}"):
+                    job.error = (f"{mineru_token.REJECTED_TEXT}"
+                                 "（換好後按「放回收件匣」再解析一次）")
                 transition(job, "failed_parse")
                 self.store.save(job)
                 return
@@ -3536,6 +3544,51 @@ class IntakeApp:
             "labels": raw.get("labels"),
         }
 
+    def save_mineru_token(self, raw: object) -> str:
+        """驗證通過才寫進 `.env`。回傳給使用者看的一句話。
+
+        ⚠ 任何訊息都不得帶上 token —— `IntakeError` 的內容會進紀錄。
+        """
+        token = mineru_token.clean(raw) if isinstance(raw, str) else None
+        if token is None:
+            raise IntakeError(
+                "貼上的內容不像一組 token（不能空白、不能換行、不能有引號或 $ #），"
+                "沒有存", 400)
+        env_path = self.repo / ".env"
+        with self._token_lock:
+            try:
+                endpoint = load_env(self.repo).get("MINERU_OFFICIAL_ENDPOINT", "")
+                check = self.token_probe(token, endpoint)
+                if check.status is not mineru_token.Status.VALID:
+                    status = 400 if check.status is mineru_token.Status.REJECTED else 502
+                    raise IntakeError(f"{check.message}。沒有存，原本那組沒有動", status)
+                mineru_token.write_env_token(env_path, token)
+            except mineru_token.EnvWriteError as exc:
+                raise IntakeError(f"沒有存：{exc}", 500) from None
+            except OSError as exc:
+                raise IntakeError(
+                    f"沒有存：讀寫 .env 失敗（{type(exc).__name__}）", 500) from None
+        LOGGER.info("MinerU token 已更換")
+        message = "驗證通過，已儲存。下一次解析就用新的 token，不用重啟。"
+        if mineru_token.sops_is_stale(env_path):
+            message += "加密副本 .env.sops 還沒跟上。"
+        return message
+
+    def _token_rejected_since_saved(self) -> bool:
+        """有沒有解析是在 `.env` 最後一次改動**之後**被 MinerU 拒絕的。
+
+        換過 token 之後，舊的失敗紀錄還掛著；拿它們繼續喊「請更換」就是假警報。
+        """
+        try:
+            saved = (self.repo / ".env").stat().st_mtime
+        except OSError:
+            saved = 0.0
+        return any(
+            job.status == "failed_parse"
+            and str(job.error or "").startswith(mineru_token.REJECTED_TEXT)
+            and datetime.fromisoformat(job.updated_at).timestamp() > saved
+            for job in self._jobs_snapshot())
+
     def health(self) -> dict[str, object]:
         with self._lock:
             worker_alive = any(w.is_alive() for w in self._workers)
@@ -3689,6 +3742,10 @@ class IntakeApp:
             "staging_warning": self.staging_warning(),
             "confirm_pending": self._confirm_pending_safe(),
             "restore_point": self._restore_point,
+            "mineru_token": {
+                "rejected": self._token_rejected_since_saved(),
+                "sops_stale": mineru_token.sops_is_stale(self.repo / ".env"),
+            },
         }
 
     def _confirm_pending_safe(self) -> int:
@@ -3845,6 +3902,32 @@ def _json_body(handler: BaseHTTPRequestHandler) -> dict[str, object]:
     if not isinstance(value, dict):
         raise IntakeError("JSON body 必須是 object", 400)
     return value
+
+
+def _trusted_host(hostname: str) -> bool:
+    """擋 DNS rebinding：攻擊者的網域一定帶點，自己人用的是 IP、短名或 tailnet 名。"""
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        return "." not in hostname or hostname.endswith(".ts.net")
+    return True
+
+
+def _require_same_origin(handler: BaseHTTPRequestHandler) -> None:
+    """這頁沒有登入，寫金鑰的端點只收自己這一頁送出的請求。
+
+    `application/json` 讓別的網站非先過 preflight 不可（本站不回應它），
+    `Origin` 要等於 `Host`。
+    """
+    headers = handler.headers
+    host = headers.get("Host", "")
+    hostname = urllib.parse.urlsplit(f"//{host}").hostname or ""
+    content_type = headers.get("Content-Type", "").split(";")[0].strip().lower()
+    if (content_type != "application/json"
+            or not hostname or not _trusted_host(hostname)
+            or urllib.parse.urlsplit(headers.get("Origin", "")).netloc != host
+            or headers.get("Sec-Fetch-Site", "same-origin") not in {"same-origin", "none"}):
+        raise IntakeError("這個請求不是從審核台這一頁送出的，拒絕", 403)
 
 
 def _candidate_ids(payload: Mapping[str, object]) -> list[str]:
@@ -4088,7 +4171,9 @@ def _render_job_row(job: Mapping[str, object], current: str | None = None) -> st
     # planned 也要顯示：放行被擋下來會把文件退回這一節並留下原因，不顯示的話
     # 使用者只看得到「按了沒反應」。
     if status in {"failed", "failed_parse", "planned"} and isinstance(error, str) and error:
-        err_html = f"<span class='err'>⚠ {_esc(error)}</span>"
+        fix = ("　<a href='#mineru-token'>去更換 →</a>"
+               if error.startswith(mineru_token.REJECTED_TEXT) else "")
+        err_html = f"<span class='err'>⚠ {_esc(error)}{fix}</span>"
     hold = job.get("confirm_hold") or ""
     chip = (f"<span class='chip {'idle' if job.get('queued') else _chip_class(status, decision)}'>"
             f"{_esc('排隊中' if job.get('queued') else _status_label(status, decision, hold))}"
@@ -4540,6 +4625,15 @@ tr:last-child td{border-bottom:0}
 #uplog{margin-top:8px;font-family:var(--mono);font-size:12px;text-align:left}
 #uplog div{padding:2px 0}
 #uplog .bad{color:var(--blocked)}
+.tokenbox{margin:2px 0 0;background:var(--panel);border:1px solid var(--line);border-radius:2px;
+  padding:12px 16px;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;font-size:13px}
+.tokenbox:target{border-color:var(--accent)}
+.tokenbox input{flex:1 1 260px;min-width:0;font:inherit;font-family:var(--mono);
+  padding:5px 8px;background:var(--ground);color:var(--ink);border:1px solid var(--line)}
+.tokenbox p{flex:1 0 100%;margin:0}
+.tokenbox p:empty{display:none}
+.tokenbox .ok{color:var(--clean)}
+.tokenbox .bad{color:var(--blocked)}
 #uplog .ok{color:var(--clean)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}"""
 
@@ -4687,6 +4781,28 @@ document.addEventListener('drop', e => {
 const picker = document.getElementById('picker');
 if (picker) picker.onchange = () => { if (picker.files.length) send(picker.files); };
 
+/* 換 MinerU token。**不 reload**（結果要留在畫面上），送出後不論成敗都清掉欄位。 */
+const tokenForm = document.getElementById('mineru-token');
+const tokenInput = document.getElementById('mineru-input');
+if (tokenForm) tokenForm.addEventListener('submit', async e => {
+  e.preventDefault();
+  const out = document.getElementById('mineru-result');
+  const button = tokenForm.querySelector('button');
+  button.disabled = true; out.className = ''; out.textContent = '向 MinerU 驗證中…';
+  try {
+    const r = await fetch('/api/mineru-token', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({token: tokenInput.value})});
+    const d = await r.json().catch(() => ({}));
+    out.className = r.ok ? 'ok' : 'bad';
+    out.textContent = r.ok ? d.message : (d.error || '儲存失敗');
+    tokenInput.value = '';
+  } catch (_) {
+    out.className = 'bad'; out.textContent = '連不上審核台，不知道有沒有存到，請重新整理再看。';
+  }
+  button.disabled = false;
+});
+
 /* 只在真的有工作在跑時才輪詢。閒著的時候整頁不動 ——
    原本那個 <meta refresh 5> 會在你看東西看到一半把畫面抽掉。
    ⚠ 節的清單與順序必須與 render_html() 的 signature 完全一致（含 skipped），
@@ -4700,7 +4816,9 @@ if (document.body.dataset.running === '1') {
       const sig = [s.health && s.health.running ? 1 : 0,
                    ...['selection','parsing','review','in_progress','completed','failed','skipped']
                      .map(k => (sec[k] || []).length)].join('.');
-      if (sig !== seen) { saveScroll(); location.reload(); }
+      /* 正在貼 token 時不要把畫面抽掉。 */
+      const typing = tokenInput && (tokenInput.value || document.activeElement === tokenInput);
+      if (sig !== seen && !typing) { saveScroll(); location.reload(); }
     } catch (_) { /* 網路瞬斷不該把畫面弄壞，下一輪再試 */ }
   }, 3000);
 }"""
@@ -4905,6 +5023,22 @@ document.addEventListener('click', e => {
 """
 
 
+def _render_token_box(token_state: object) -> str:
+    """換 MinerU token 的地方。**畫面上永遠不放現在的值**，連前幾碼都不放。"""
+    stale = isinstance(token_state, dict) and token_state.get("sops_stale")
+    note = ("<p class='bad'>⚠ 加密副本 .env.sops 比 .env 舊。重建機器會拿到舊的值，"
+            "請到 /opt/stacks 用 <code>secrets.sh seal</code> 重新加密並提交。</p>"
+            if stale else "")
+    return (
+        "<form class='tokenbox' id='mineru-token' autocomplete='off'>"
+        "<label for='mineru-input'><b>MinerU token</b></label>"
+        "<input id='mineru-input' type='password' autocomplete='new-password' "
+        "spellcheck='false' placeholder='貼上新的 token（不會顯示現在的）'>"
+        "<button type='submit'>驗證並儲存</button>"
+        "<p id='mineru-result' role='status'></p>"
+        f"{note}</form>")
+
+
 def _confirm_page(fragment: str) -> str:
     """把確認清單包成完整一頁。**獨立一頁**（PO 2026-08-17 第五條）。"""
     return (
@@ -4973,10 +5107,16 @@ def render_html(state: Mapping[str, object], selected_job_id: str | None = None)
                         "（機器不敢決定哪幾段該不該進知識庫）"
                         "　<a class='btn' href='/confirm'>去確認 →</a></div>")
 
+    token_state = state.get("mineru_token")
+    if isinstance(token_state, dict) and token_state.get("rejected"):
+        confirm_link = (f"<div class='banner bad'>⚠ {_esc(mineru_token.REJECTED_TEXT)}"
+                        "　<a class='btn' href='#mineru-token'>去更換 →</a></div>"
+                        + confirm_link)
+
     warnings = state.get("source_warnings")
     warn_html = confirm_link
     if isinstance(warnings, list) and warnings:
-        warn_html = ("<div class='banner'>⚠ "
+        warn_html += ("<div class='banner'>⚠ "
                      + _esc("；".join(str(item) for item in warnings)) + "</div>")
     if isinstance(foreign_error, str) and foreign_error:
         warn_html += f"<div class='banner'>⚠ {_esc(foreign_error)}</div>"
@@ -5117,6 +5257,7 @@ def render_html(state: Mapping[str, object], selected_job_id: str | None = None)
           "<label for='picker'>選擇檔案</label>"
           "<input id='picker' type='file' accept='application/pdf' multiple>"
           "<div id='uplog'></div></div>"
+        + _render_token_box(token_state)
         + "</main><script>" + JS + "</script></body></html>"
     )
 
@@ -5224,6 +5365,11 @@ def make_handler(app: IntakeApp) -> type[BaseHTTPRequestHandler]:
                     self._json({"status": "ok", "filename": saved.name}, 201)
                     return
                 payload = _json_body(self)
+                if parsed.path == "/api/mineru-token":
+                    _require_same_origin(self)
+                    self._json({"status": "ok",
+                                "message": app.save_mineru_token(payload.get("token"))})
+                    return
                 if parsed.path == "/api/parse":
                     jobs = app.submit_parse(_candidate_ids(payload))
                     self._json({"jobs": [app._public_job(job) for job in jobs]}, 202)

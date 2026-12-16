@@ -31,6 +31,7 @@ import argparse
 import json
 import sys
 from collections.abc import Iterable, Mapping, Sequence
+from pathlib import Path
 from typing import Final
 
 BLOCK: Final[str] = "block"
@@ -168,6 +169,18 @@ def labels(names: Iterable[str]) -> dict[str, str]:
     return {f"{name}_rc": WHAT.get(name, name) for name in names}
 
 
+def token_note(report: str | None) -> str:
+    """compat 報告裡 A-21 沒過的那句話；通過、驗不了或讀不到都回空字串。"""
+    if not report:
+        return ""
+    try:
+        rows = json.loads(Path(report).read_text(encoding="utf-8"))
+        return next((str(row["detail"]) for row in rows
+                     if row["id"] == "A-21" and row["ok"] is False), "")
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
 def messages(rcs: Mapping[str, int], reports: Mapping[str, str],
              scopes: Mapping[str, int] | None = None) -> list[str]:
     """給人看的行。**三態都印** —— 「驗不了」不印出來就等於當成通過了。"""
@@ -239,6 +252,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     # 新欄位，舊欄位一個不動。舊的 `latest.json` 沒有它 —— 讀的人要能退回
     # 印原鍵名（`intake.py` 的橫幅就是那樣寫的），不得因此整條不顯示。
     out["labels"] = labels(rcs)
+    # MinerU token 是唯一要人親手處理、又藏在 compat 裡的一條。橫幅只印
+    # 「設定與現況對照」的話，沒有人知道要去換 token。
+    note = token_note(reports.get("compat"))
+    if note:
+        out["labels"]["compat_rc"] += f"（{note}）"
+        print(f"[token] {note}", file=sys.stderr)
     # 各支這次比對了幾件事。⚠ 沒有這一欄的燈，`level_of` 不會給它綠 ——
     # 「比對了 0 件事」與「比對了 172 件事都沒變」在只有 rc 的世界裡長得一樣。
     out["scopes"] = {f"{name}_rc": n for name, n in sorted(scopes.items())}
