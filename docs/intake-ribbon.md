@@ -12,10 +12,18 @@
 | --- | --- | --- |
 | 讀論文 | `LLM_MODEL` | `INTAKE_LLM_MODEL_OPTIONS` |
 | 表格辨識 | `PP_EYE_A_MODEL` | `INTAKE_PP_EYE_A_MODEL_OPTIONS` |
-| 交叉核對 | `PP_EYE_B_MODEL` | `INTAKE_PP_EYE_B_MODEL_OPTIONS` |
+| 交叉比對 | `PP_EYE_B_MODEL` | `INTAKE_PP_EYE_B_MODEL_OPTIONS` |
 | 第三票 | `PP_EYE_C_MODEL` | `INTAKE_PP_EYE_C_MODEL_OPTIONS` |
 
-沿用各角色的 HTTPS 端點、金鑰與參數。頁面只顯示型號。使用管理端既有的同源檢查，9710 未提供獨立登入，僅限可信任管理者能連入的環境。開放任一清單前先核對網路存取範圍。更換辨識或核對模型前，該組實測紀錄須符合 `tests/model-observations.json` 的 A-23 檢查。不要直接改量測紀錄來通過檢查。
+9710 沿用管理端的同源檢查，沒有獨立登入。開放選單前先確認只有可信任的管理者能連入。瀏覽器只能選型號，不能提交端點或憑證。
+
+### 12th 和 Luna
+
+- 讀論文預設保留 `deepseek-v4-flash`。設定 `INTAKE_LLM_MODEL_OPTIONS=deepseek-v4-flash,qwen4-35b-a3b-ud-iq4_xs` 可選本機 Qwen4。切換時程式一併切換服務網址及關閉思考的參數。12th 必須保持連線。這項變更會影響 LightRAG 共用的文字模型，包含查詢。
+- 本機端點固定為 `https://florian-12th.pleco-acoustic.ts.net/v1`。切到本機時，文字端憑證欄使用 `none`，原本共用的 DeepSeek 金鑰改放在表格辨識欄。切回時恢復共用。若已有獨立的表格金鑰或參數不符合預期，切換會中止。
+- 表格辨識維持 `deepseek-flash`，第三票維持 12th 的 Qwen4。兩者與交叉比對須分屬不同家族。讀論文不算一票。
+- 新範本選用 `PP_EYE_B_MODEL=gpt-6-luna`，`INTAKE_PP_EYE_B_MODEL_OPTIONS=gpt-5.6-luna,gpt-6-luna` 保留舊版可選。既有部署須另外套用設定。兩組實測分開記在 `tests/model-observations.json`，A-23 和選單都依 A、B 的確切型號配對查核。
+- 2026-12-17 的三張合成表來自 `tests/fixtures/ribbon_tables.py`。以 `postprocess.py check` 逐張裁圖，DeepSeek Flash 與 GPT-6 Luna 各自對照表格文字均為 52/52。既有比對器只計入 50 格，未計入 I 和 II，需另核對原始文字。測試未涵蓋真實論文及跨頁表格。
 
 ## 套用與復原
 

@@ -7,6 +7,7 @@ from html import escape
 from pathlib import Path
 
 from intake_models import LABELS
+from intake_profiles import QWEN
 
 UI = Path(__file__).parent / "intake_ui"
 
@@ -72,15 +73,20 @@ def lead(counts: Mapping[str, int], pending: int, unknown: bool) -> str:
         + "".join(items) + "</div></section><div id='uplog' role='status'></div>")
 
 
+def _option(name: str) -> str:
+    label = "本機 Qwen4 · 12th" if name == QWEN else name
+    return f"<option value='{escape(name)}'>{escape(label)}</option>"
+
+
 def settings_body(options: dict[str, list[str]], busy: bool) -> str:
-    hints = {"read": "抽取實體和關係，變更後會短暫重啟 LightRAG。",
-             "a": "補回解析後空白的表格。", "b": "核對辨識結果。兩者須符合 A-23 量測紀錄。",
+    hints = {"read": "抽取實體和關係。切換會短暫重啟 LightRAG。選本機時，12th 需要保持開機。",
+             "a": "補回解析後空白的表格。", "b": "逐格核對表格辨識結果，只能套用已實測的組合。",
              "c": "比對有分歧時提供另一票。"}
     fields = []
     available = False
     for role, names in options.items():
         available |= len(names) > 1
-        choices = "".join(f"<option>{escape(n)}</option>" for n in names)
+        choices = "".join(_option(n) for n in names)
         value = escape(names[0]) if names else ""
         disabled = " disabled" if busy or len(names) < 2 else ""
         fields.append(

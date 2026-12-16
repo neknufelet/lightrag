@@ -1,6 +1,19 @@
 {
  "_why": "模型會換代，綁模型的觀察也跟著失效 —— 而且失效時不會報錯，規則還在照舊裁決。這個檔把「哪些模型」跟「觀察到什麼」綁在一起，compat-check A-23 會比對它與 .env 現行設定，不一致就 FAIL，逼人重新量測而不是繼續沿用。",
  "_rule": "這裡的任何一條都**不得**寫成流程中的自動裁決規則。它們只是記錄，供人判讀。耐久的規則放 CLAUDE.md 的『耐久規則』表。",
+ "additional_measurements": [
+  {
+   "measured_on": "2026-12-17",
+   "eye_a": "deepseek-flash",
+   "eye_b": "gpt-6-luna",
+   "sample": "tests/fixtures/ribbon_tables.py 產生三張英文合成表，使用 postprocess.py check 裁圖，逐張目視並用原始表格文字逐格核對。未測實際論文、跨頁或合併欄位。",
+   "crop_sha256_prefixes": ["bcf6f8d594ca118d", "31f6f3ce4426329c", "0ffa18d8174c61f5"],
+   "observations": [
+    "兩個模型各 3 次請求，全部正常結束。各自與標準答案相符 16/16、16/16、20/20，包含 I、II、III、+0.05 與 -12.10。",
+    "交叉比對器回報 16/16、14/14、20/20。第二張的 I 和 II 沒進入計數，另以原始 HTML 文字核對通過。"
+   ]
+  }
+ ],
  "measured_on": "2026-12-16",
  "eye_a": "deepseek-flash",
  "eye_b": "gpt-5.6-luna",

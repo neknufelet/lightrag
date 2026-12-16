@@ -17,15 +17,16 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import intake  # noqa: E402
 import intake_models as models  # noqa: E402
+from intake_profiles import CLOUD, FLASH, LOCAL, QWEN, measured_on, reader_updates  # noqa: E402
 from mineru_common import load_env  # noqa: E402
 
 
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    for field in models.FIELDS.values():
+    for field in (*models.FIELDS.values(), *models.READER_FIELDS):
         monkeypatch.delenv(field, raising=False)
     raw = (ROOT / ".env.example").read_text(encoding="utf-8")
-    raw = raw.replace("INTAKE_LLM_MODEL_OPTIONS=", "INTAKE_LLM_MODEL_OPTIONS=deepseek-v4-flash,test-reader")
+    raw = raw.replace("INTAKE_LLM_MODEL_OPTIONS=", "INTAKE_LLM_MODEL_OPTIONS=test-reader,")
     raw = raw.replace("INTAKE_PP_EYE_C_MODEL_OPTIONS=", "INTAKE_PP_EYE_C_MODEL_OPTIONS=qwen4-35b-a3b-ud-iq4_xs,qwen-test,gpt-test")
     raw = raw.replace("INTAKE_PP_EYE_A_MODEL_OPTIONS=", "INTAKE_PP_EYE_A_MODEL_OPTIONS=deepseek-flash,deepseek-test")
     (tmp_path / ".env").write_bytes(raw.replace("\n", "\r\n").encode("utf-8"))
@@ -81,6 +82,71 @@ def test_probe_uses_configured_model_and_requires_correct_reply(role: str, monke
     assert ("data:image/png;base64," in str(data["messages"])) == (role != "read")
     with pytest.raises(models.ModelError, match="答案不符"):
         models.probe(role, env)
+
+
+def test_qwen4_round_trip_keeps_tables_on_deepseek(repo: Path) -> None:
+    path = repo / ".env"
+    old = path.read_bytes()
+    original = load_env(repo)
+    app = intake.IntakeApp(intake.DataPaths(repo / "data"), "demo", [], environment=original, repo=repo)
+    for model, host in [(QWEN, LOCAL), (FLASH, CLOUD)]:
+        app.client.request = Mock(return_value={"pipeline_busy": False, "configuration": {"llm_model": model}})
+        result = app.save_models(change(repo, read=model))
+        saved = load_env(repo)
+        assert original["LLM_BINDING_API_KEY"] not in result + intake.render_settings(saved, False)
+        for config in [saved, app.environment, app.runner.environment]:
+            assert config["LLM_MODEL"] == model and config["LLM_BINDING_HOST"] == host
+            assert models.eyes.eyes_from_env(config) == models.eyes.eyes_from_env(original)
+            assert models.eyes.eye_c_from_env(config) == models.eyes.eye_c_from_env(original)
+            if model == QWEN:
+                assert config["LLM_BINDING_API_KEY"] == "none"
+                assert json.loads(config["OPENAI_LLM_EXTRA_BODY"]) == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert path.read_bytes() == old
+    assert models.recreate.call_count == 2
+
+
+def test_local_probe_never_sends_cloud_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    env = models.parse_env_text((ROOT / ".env.example").read_text(encoding="utf-8"))
+    target = env | reader_updates(env, QWEN) | {"LLM_MODEL": QWEN}
+    fake = Mock()
+    fake.open.return_value = io.BytesIO(b'{"choices":[{"finish_reason":"stop","message":{"content":"123abc"}}]}')
+    monkeypatch.setattr(models.secrets, "token_hex", lambda _: "123abc")
+    monkeypatch.setattr(models.urllib.request, "build_opener", lambda *_: fake)
+    models.probe("read", target)
+    request = fake.open.call_args.args[0]
+    assert request.full_url == LOCAL + "/chat/completions"
+    assert not request.has_header("Authorization")
+    assert env["LLM_BINDING_API_KEY"].encode() not in request.data
+    with pytest.raises(models.ModelError, match="驗證設定"):
+        models.probe("read", target | {"LLM_BINDING_API_KEY": "other-key"})
+    fake.open.assert_called_once()
+
+
+@pytest.mark.parametrize("field", ["PP_EYE_A_API_KEY", "PP_EYE_A_HOST", "LLM_BINDING_HOST", "OPENAI_LLM_EXTRA_BODY"])
+def test_custom_reader_configuration_is_not_overwritten(repo: Path, field: str) -> None:
+    with pytest.raises(models.ModelError):
+        reader_updates(load_env(repo) | {field: "custom"}, QWEN)
+
+
+def test_reader_recovery_restores_entire_profile(repo: Path) -> None:
+    old = (repo / ".env").read_bytes()
+    models.recreate.side_effect = [OSError(), None]
+    verify = Mock()
+    with pytest.raises(models.ModelError, match="已還原"):
+        models.apply(repo, change(repo, read=QWEN), Mock(), verify)
+    verify.assert_called_once_with(FLASH)
+    assert (repo / ".env").read_bytes() == old
+
+
+def test_luna_both_measured_pairs_are_selectable(repo: Path) -> None:
+    assert measured_on(repo, "deepseek-flash", "gpt-5.6-luna") == "2026-12-16"
+    assert measured_on(repo, "deepseek-flash", "gpt-6-luna") == "2026-12-17"
+    assert measured_on(repo, "deepseek-v4-flash", "gpt-6-luna") is None
+    for model in ["gpt-5.6-luna", "gpt-6-luna"]:
+        result = models.apply(repo, change(repo, b=model), Mock(), Mock())
+        assert result == {"PP_EYE_B_MODEL": model}
+        assert load_env(repo)["PP_EYE_B_MODEL"] == model
+    models.recreate.assert_not_called()
 
 
 def test_eye_switch_preserves_other_lines_and_does_not_restart(repo: Path) -> None:

@@ -3571,6 +3571,10 @@ class IntakeApp:
                 raise IntakeError(str(exc), 409) from None
             except (OSError, ValueError):
                 raise IntakeError("無法讀寫模型設定，請檢查設定檔。", 500) from None
+            # 端點和憑證只在服務內部同步，不經由回應傳到瀏覽器。
+            if "LLM_MODEL" in changed:
+                saved = load_env(self.repo)
+                changed.update({k: saved[k] for k in intake_models.READER_FIELDS if k in saved})
             self.environment.update(changed)
             if isinstance(self.runner, SubprocessRunner):
                 self.runner.environment.update(changed)

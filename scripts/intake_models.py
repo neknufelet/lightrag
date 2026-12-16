@@ -1,4 +1,4 @@
-"""審核台模型切換。只選同端點預先核准的 ID，絕不接受網址、金鑰或命令。"""
+"""審核台模型切換。只選預先核准的 ID，絕不接受網址、金鑰或命令。"""
 from __future__ import annotations
 
 import base64
@@ -14,16 +14,13 @@ import zlib
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
+from intake_profiles import LOCAL, QWEN, READER_FIELDS, ModelError, measured_on, reader_updates
 from mineru_common import parse_env_text
 from pp import eyes
 
 FIELDS = {"read": "LLM_MODEL", "a": "PP_EYE_A_MODEL", "b": "PP_EYE_B_MODEL", "c": "PP_EYE_C_MODEL"}
-LABELS = {"read": "讀論文", "a": "表格辨識", "b": "交叉核對", "c": "第三票"}
+LABELS = {"read": "讀論文", "a": "表格辨識", "b": "交叉比對", "c": "第三票"}
 MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,159}")
-
-
-class ModelError(RuntimeError):
-    """只含可以給操作人看的訊息。"""
 
 
 def menu(env: Mapping[str, str]) -> dict[str, list[str]]:
@@ -67,6 +64,9 @@ def probe(role: str, env: dict[str, str]) -> None:
         if env.get("LLM_BINDING") != "openai":
             raise ModelError("這個讀論文端點不支援自動測試。")
         host, key = env["LLM_BINDING_HOST"], env["LLM_BINDING_API_KEY"]
+        if ((host == LOCAL or env["LLM_MODEL"] == QWEN)
+                and (host, key, env["LLM_MODEL"]) != (LOCAL, "none", QWEN)):
+            raise ModelError("本機端點或驗證設定不符。")
         params = json.loads(env.get("OPENAI_LLM_EXTRA_BODY") or "{}")
         answer = secrets.token_hex(3)
         content = f"Reply with exactly {answer} and nothing else."
@@ -150,25 +150,22 @@ def apply(repo: Path, payload: Mapping[str, object], check_idle: Callable[[], No
     old = path.read_bytes()
     env = parse_env_text(old.decode("utf-8"))
     changes = _prepare(env, payload)
-    target = env | changes
+    profile = reader_updates(env, changes["LLM_MODEL"]) if "LLM_MODEL" in changes else {}
+    if profile and any(key in os.environ for key in READER_FIELDS):
+        raise ModelError("服務環境已固定讀論文參數，無法切換。")
+    target = env | changes | profile
     try:
         pair = eyes.eyes_from_env(target)
         third = eyes.eye_c_from_env(target)
         eyes.assert_distinct([*pair, third] if third else list(pair))
     except (RuntimeError, ValueError) as exc:
         raise ModelError("看圖模型須來自不同家族，請檢查模型設定。") from exc
-    if "PP_EYE_A_MODEL" in changes or "PP_EYE_B_MODEL" in changes:
-        # 與 compat-check A-23 相同。單張色塊只測通訊，不能替代量測。
-        try:
-            record = json.loads((repo / "tests/model-observations.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            raise ModelError("無法核對看圖模型量測紀錄，原設定未變更。") from None
-        if not isinstance(record, dict) or [record.get("eye_a"), record.get("eye_b")] != [
-            eye.model for eye in pair
-        ]:
-            raise ModelError("這組辨識與核對模型尚未完成 A-23 量測，原設定未變更。")
+    # 與 compat-check A-23 相同。單張色塊只測通訊，不能替代量測。
+    if (("PP_EYE_A_MODEL" in changes or "PP_EYE_B_MODEL" in changes)
+            and not measured_on(repo, pair[0].model, pair[1].model)):
+        raise ModelError("這組辨識與核對模型尚未完成 A-23 量測，原設定未變更。")
     new = old
-    for key, model in changes.items():
+    for key, model in (changes | profile).items():
         pattern = rb"(?m)^([ \t]*" + key.encode() + rb"[ \t]*=[ \t]*)[^\r\n]*(?=\r?$)"
         new, n = re.subn(pattern, lambda m, value=model: m[1] + value.encode("ascii"), new)
         if n != 1:

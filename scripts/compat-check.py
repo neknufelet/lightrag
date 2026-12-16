@@ -32,6 +32,7 @@ from typing import NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mineru_token  # noqa: E402
+from intake_profiles import measured_on  # noqa: E402
 from mineru_common import add_workspace_arg, load_env, postgres_container  # noqa: E402
 from pp import eyes  # noqa: E402
 from pp.docctx import (  # noqa: E402
@@ -585,17 +586,13 @@ class Checker:
             f = REPO / "tests" / "model-observations.json"
             if not f.is_file():
                 return False, f"缺少 {f.name}", {}
-            rec = json.loads(f.read_text())
-            want_a, want_b = rec.get("eye_a"), rec.get("eye_b")
             env = load_env(REPO)
             eye_a, eye_b = eyes.eyes_from_env(env)
             got_a, got_b = eye_a.model, eye_b.model
-            ok = (want_a == got_a) and (want_b == got_b)
-            msg = (f"量測於 {rec.get('measured_on')}：{want_a} + {want_b}"
-                   if ok else
-                   f"觀察量測於 {want_a} + {want_b}，但現行是 {got_a} + {got_b} —— "
-                   f"綁模型的觀察已失效，重新量測後更新 {f.name}")
-            return ok, msg, {}
+            date = measured_on(REPO, got_a, got_b)
+            if not date:
+                return False, f"找不到 {got_a} + {got_b} 的實測紀錄，請量測後更新 {f.name}", {}
+            return True, f"量測於 {date}，{got_a} + {got_b}", {}
 
         @self.check(
             "A-21", "soft",
