@@ -97,7 +97,7 @@ def ask_pair(a: str, b: str, eye: Eye, *, timeout: int = 120, tries: int = 3) ->
     for attempt in range(tries):
         r = ask_json(SYSTEM, user, model=eye.model, host=eye.host,
                      api_key=eye.api_key, timeout=timeout, provider=eye.provider,
-                     reasoning=eye.reasoning)
+                     reasoning=eye.reasoning, extra=eye.extra)
         if not r.error or ("429" not in r.error and "rate" not in r.error.lower()):
             return r
         time.sleep(2 ** attempt * 3)

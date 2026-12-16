@@ -13,11 +13,13 @@ bbox 或 padding 改了會自然失效，改了 prompt 也要手動清。
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import logging
 import sys
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -43,6 +45,8 @@ class Eye:
     # `max_out` 是哪個環境變數設的。**只給錯誤訊息用**：轉錄被截斷時要能直接
     # 說出「調哪一個鍵」，而 `name`（qwen／luna／eye_c）對不上 A／B／C。
     max_out_key: str = ""
+    # 端點專屬的請求欄位（`PP_EYE_*_EXTRA_BODY`），目前用來關思考。
+    extra: dict[str, object] = field(default_factory=dict)
 
     @property
     def family(self) -> str:
@@ -60,6 +64,26 @@ class Eye:
         return m.split("/")[0]
 
 
+#: `PP_EYE_C_API_KEY` 填這個字代表「端點不需金鑰」。**空字串仍是沒設定** ——
+#: 範本預設留空，把空當成免金鑰會讓沒設定的機器去打別人的端點。
+NO_KEY = "none"
+
+
+def _extra_body(env: dict, key: str) -> dict[str, object]:
+    """讀 `PP_EYE_*_EXTRA_BODY`（一個 JSON 物件）。寫壞就停，不靜靜忽略 ——
+    忽略的話思考沒關掉，轉錄被推理吃掉額度，看起來像模型壞了。"""
+    text = (env.get(key) or "").strip()
+    if not text:
+        return {}
+    try:
+        value = json.loads(text)
+    except ValueError:
+        raise RuntimeError(f"{key} 不是合法的 JSON") from None
+    if not isinstance(value, dict) or {"model", "messages"} & value.keys():
+        raise RuntimeError(f"{key} 要是一個 JSON 物件，而且不能蓋掉 model／messages")
+    return value
+
+
 def eye_c_from_env(env: dict) -> Eye | None:
     """第三隻眼睛。只在需要打破僵局時才呼叫，所以是可選的 ——
     沒設定時流程照跑，三方皆異的項目留給人工。
@@ -74,11 +98,30 @@ def eye_c_from_env(env: dict) -> Eye | None:
         return None
     return Eye("eye_c",
                env.get("PP_EYE_C_HOST", "https://openrouter.ai/api/v1"),
-               key, model,
+               "" if key == NO_KEY else key, model,
+               extra=_extra_body(env, "PP_EYE_C_EXTRA_BODY"),
                reasoning=env.get("PP_EYE_C_REASONING", "false").lower() == "true",
                max_out=int(env.get("PP_EYE_C_MAX_OUT", "3072")),
                provider=(env.get("PP_EYE_C_PROVIDER") or "").strip(),
                max_out_key="PP_EYE_C_MAX_OUT")
+
+
+def available_eye_c(env: dict, *, timeout: float = 10.0) -> Eye | None:
+    """這一次真的叫得到的第三隻眼睛。
+
+    免金鑰的那種是自家機器，可能關著 —— 先問一聲，問不到就當這次沒有第三票
+    並留下訊息，不要讓每一次呼叫各等一輪逾時。要金鑰的雲端端點不先問。
+    """
+    eye = eye_c_from_env(env)
+    if eye is None or eye.api_key:
+        return eye
+    try:
+        with urllib.request.urlopen(f"{eye.host.rstrip('/')}/models", timeout=timeout):
+            return eye
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        LOGGER.warning("第三隻眼睛 %s（%s）連不上（%s），這次沒有第三票",
+                       eye.model, eye.host, type(exc).__name__)
+        return None
 
 
 def eyes_from_env(env: dict) -> tuple[Eye, Eye]:
@@ -91,6 +134,9 @@ def eyes_from_env(env: dict) -> tuple[Eye, Eye]:
     純文字」。所以把抽取換成 DeepSeek 的那一刻，眼睛 A 會靜靜變成一個看不見圖的
     模型，表格轉錄整條壞掉**而且不會有錯誤訊息**。
 
+    ⚠ 「不吃圖」講的是當時的 `deepseek-v4-flash`。2026-12-16 起眼睛 A 是 DeepSeek
+    官方的 `deepseek-flash`，它看得見圖 —— 型號要寫對，抽取那顆仍然不行。
+
     現在 `PP_EYE_A_*` 沒設時 fallback 回原本那三個鍵，**行為逐欄位不變**
     （`tests/test_eye_a_split.py` 釘住這件事）。要拆才拆，不拆就跟以前一樣。
 
@@ -102,13 +148,14 @@ def eyes_from_env(env: dict) -> tuple[Eye, Eye]:
             env.get("PP_EYE_A_HOST") or env.get("LLM_BINDING_HOST", "http://localhost:8080/v1"),
             env.get("PP_EYE_A_API_KEY") or env.get("LLM_BINDING_API_KEY", ""),
             env.get("PP_EYE_A_MODEL") or env.get("LLM_MODEL", "qwen3.6-35b-a3b"),
-            max_out=int(env.get("PP_EYE_A_MAX_OUT", "3072")),
+            max_out=int(env.get("PP_EYE_A_MAX_OUT") or "3072"),  # 範本是空行
             # 走 OpenRouter 時**一定要釘**：同一個模型 ID 會被路由到不同供應商，
             # 輸出行為因此會變，而交叉驗證的前提是「模型固定」。不釘的話兩次
             # 呼叫可能來自不同部署，比對出來的差異分不清是模型錯還是換了後端。
             # 指向本機時留空即可（只有一個部署，沒有路由問題）。
             provider=(env.get("PP_EYE_A_PROVIDER") or "").strip(),
-            max_out_key="PP_EYE_A_MAX_OUT")
+            max_out_key="PP_EYE_A_MAX_OUT",
+            extra=_extra_body(env, "PP_EYE_A_EXTRA_BODY"))
     b = Eye("luna",
             env.get("PP_EYE_B_HOST", "https://api.openai.com/v1"),
             # 預設沿用 embedding 那把 OpenAI 金鑰，不另外散一份出去
@@ -212,7 +259,7 @@ def look(eye: Eye, png: Path, cache: Path, *,
     try:
         raw, fin = vlm.transcribe(png, eye.host, eye.api_key, eye.model,
                                   reasoning=eye.reasoning, max_out=eye.max_out,
-                                  provider=eye.provider)
+                                  provider=eye.provider, extra=eye.extra)
     except Exception as e:                                    # noqa: BLE001
         return "", f"{eye.name}: {type(e).__name__}: {e}"
     if not (raw or "").strip():

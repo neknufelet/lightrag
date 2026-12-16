@@ -21,6 +21,7 @@ import json
 import re
 import urllib.error
 import urllib.request
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -112,12 +113,16 @@ def _lcs_len(a: list[str], b: list[str]) -> int:
 
 def transcribe(png: Path, host: str, api_key: str, model: str,
                timeout: int = 300, reasoning: bool = False,
-               max_out: int = 3072, provider: str = "") -> tuple[str, str]:
+               max_out: int = 3072, provider: str = "",
+               extra: Mapping[str, object] | None = None) -> tuple[str, str]:
     """回傳 (原始輸出, finish_reason)。不做任何清理 —— V2 要檢查結尾。
 
     reasoning=True 給 gpt-5 系列這類推理模型：它們用 max_completion_tokens，
     而且推理會先吃掉額度 —— 額度不足時 content 回空字串，看起來像模型失敗，
     實際是被截斷（實測 gpt-5 給 200 就是空的，給 6000 正常）。額度要給足。
+
+    `extra` 是端點專屬的請求欄位（關思考之類），原樣併進 body；不給就一個欄位
+    都不多。`api_key` 是空字串代表端點不需金鑰，不送 `Authorization`。
     """
     img = base64.b64encode(png.read_bytes()).decode()
     cfg = ({"max_completion_tokens": max_out} if reasoning
@@ -127,6 +132,11 @@ def transcribe(png: Path, host: str, api_key: str, model: str,
         # 輸出行為會變 —— 交叉驗證的前提是模型固定，不釘就分不清差異是
         # 模型讀錯還是換了後端。非 OpenRouter 的端點會忽略這個欄位。
         cfg["provider"] = {"order": [provider], "allow_fallbacks": False}
+    if extra:
+        cfg.update(extra)
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     body = json.dumps({
         "model": model, **cfg,
         "messages": [{"role": "user", "content": [
@@ -135,8 +145,7 @@ def transcribe(png: Path, host: str, api_key: str, model: str,
         ]}],
     }).encode()
     req = urllib.request.Request(
-        f"{host.rstrip('/')}/chat/completions", data=body,
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"})
+        f"{host.rstrip('/')}/chat/completions", data=body, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             d = json.loads(r.read())

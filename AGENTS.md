@@ -46,8 +46,9 @@ tag `archive/pre-rebuild-20260807`。
 |---|---|---|
 | DeepSeek 官方 API | **抽取**（`deepseek-v4-flash`），2026-08-09 起 | 金鑰是 `LLM_BINDING_API_KEY`。⚠ **思考必須關掉**：預設開著且 effort=high，會把額度吃在推理上而輸出被安靜截斷（`finish_reason=length`，不報錯）。⚠ **不要設輸出 token 上限**，設了才會製造「安靜被切掉」 |
 | OpenAI | **只剩**第二雙眼睛（`gpt-5.6-luna`）。embedding 2026-08-08 已改本機 BGE-M3，重建不再花 API 費用 | 金鑰是 `PP_EYE_B_API_KEY`，**必須單獨設**——舊的 fallback 沿用 embedding 那把，換本機之後就斷了 |
-| MinerU 官方 API | PDF 解析 | **token 2026-09-04 到期**，`compat-check` A-21 會在剩 14 天內轉警報 |
-| OpenRouter | 眼睛 A（`qwen/qwen3-vl-32b-instruct`，2026-08-09 起）與第三隻眼（只在三方皆異時呼叫） | 必須釘住 provider，否則同一模型 ID 會被路由到不同供應商。⚠ **眼睛 A 沒單獨設會 fallback 成抽取模型**，而 deepseek-v4 不吃 image_url——看圖那隻會靜靜變成看不見圖的 |
+| MinerU 官方 API | PDF 解析 | **token 會過期**，在審核台 `:9710` 換（[mineru-token.md](docs/mineru-token.md)）；`compat-check` A-21 實打一次驗 |
+| DeepSeek 官方 API（看圖） | 眼睛 A（`deepseek-flash`，2026-12-16 起的範本設定） | 型號要寫對：**眼睛 A 沒單獨設會 fallback 成抽取模型**，而 `deepseek-v4-flash` 不吃 image_url——看圖那隻會靜靜變成看不見圖的 |
+| 12th 本地模型 | 第三隻眼（只在三方皆異時呼叫，2026-12-16 起的範本設定） | 不需金鑰（`PP_EYE_C_API_KEY=none`）；那台關機就沒有第三票，流程照跑 |
 | backrest | dker，每日 05:30 備份整個 `/data` 到 NAS；`/data/lightrag/postgres` 不在裡面，靠每日 04:00 的冷備份（`lightrag-cold-backup.timer` → NAS `Learning_DB/lightrag-coldstage`）。細節見 `/opt/stacks/docs/backup.md` | rag 專用的舊排程已全部移除（2026-10-27 查） |
 
 **這張表裡刻意沒有數字。** 鍵數、檔數、容器數、費用都會變，寫死的那一版每次都撐不過

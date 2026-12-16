@@ -107,7 +107,7 @@ def main() -> int:
     eye_a, eye_b = eyes.eyes_from_env(env)
     # 第三隻眼睛只在「三方皆異」時才呼叫 —— 其餘 87% 的案例多數決已經解決，
     # 對它們付費不會改變任何結論。沒設定就跳過，那些留給人工。
-    eye_c = eyes.eye_c_from_env(env) if not a.no_tiebreak else None
+    eye_c = eyes.available_eye_c(env) if not a.no_tiebreak else None
     if eye_c:
         eyes.assert_distinct([eye_a, eye_b, eye_c])
         print(f"第三隻眼睛：{eye_c.model}（{eye_c.family} 家族）"
@@ -200,7 +200,7 @@ def main() -> int:
         print(f"  第四票解決    {tiebroken}　（{tiebroken/n:.0%}）"
               + (f"　呼叫失敗 {tiebreak_err}" if tiebreak_err else ""))
     print(f"  三方皆異      {threeway}　（{threeway/n:.0%}）"
-          + ("交人工" if eye_c else "才需要第四方（未設定 PP_EYE_C_*）"))
+          + ("交人工" if eye_c else "才需要第四方（這次沒有第三隻眼：沒設定、連不上或被關掉）"))
 
     for kind, doc, idx, pg, s_ab, s_m, mineru, hb in rows[:a.show]:
         print(f"\n── [{kind}] {doc[:34]} #{idx} p{pg}　兩眼 {s_ab:.2f} / 對 MinerU {s_m:.2f}")

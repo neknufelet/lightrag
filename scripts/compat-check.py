@@ -100,6 +100,9 @@ ENV_KEYS_OPTIONAL_IN_LIVE: frozenset[str] = frozenset({
     "PP_EYE_A_MODEL",
     "PP_EYE_A_PROVIDER",
     "PP_EYE_A_MAX_OUT",
+    # 不設＝請求裡一個欄位都不多（`pp/vlm.py`）。
+    "PP_EYE_A_EXTRA_BODY",
+    "PP_EYE_C_EXTRA_BODY",
 })
 
 # `.env` 的鍵 → LightRAG `MinerUParserOptions.from_env()` 的欄位。
@@ -413,8 +416,8 @@ class Checker:
             """**檢查眼睛 A 的端點，不是抽取 LLM 的。**
 
             2026-08-09 之前這兩者是同一個（眼睛 A 直接讀 `LLM_BINDING_*`），
-            所以查哪一個都一樣。拆開之後就不一樣了 —— 抽取指向 DeepSeek
-            （`judge.py` 實測它不吃 image_url），而看圖的那隻在別的地方。
+            所以查哪一個都一樣。拆開之後就不一樣了 —— 抽取那顆
+            `deepseek-v4-flash` 不吃 image_url，看圖的是另一個型號。
             繼續查 `LLM_BINDING_HOST` 的話，這條斷言會變成「檢查一個不看圖的
             服務通不通」，綠燈代表不了任何事。
             """
@@ -633,24 +636,34 @@ class Checker:
                                  f"缺 {missing}，實際載著 {loaded}"), {"loaded": loaded}
 
         @self.check("A-29", "soft", "外部推論端點的金鑰現在有效")
-        def _() -> tuple[bool, str, dict]:
+        def _() -> tuple[bool | None, str, dict]:
             env = load_env(REPO)
             out: dict[str, int] = {}
+            off: list[str] = []
             for name, host_key, key_key, fallback_key in EXTERNAL_EYES:
                 host = env.get(host_key, "")
                 key = env.get(key_key, "") or (env.get(fallback_key, "") if fallback_key else "")
                 if not host or not key:
                     out[name] = -1        # -1 = 沒設定，跟「打不到」要分得開
                     continue
-                code, _body = _http_get(f"{host}/models",
-                                        {"Authorization": f"Bearer {key}"}, timeout=10)
+                # 不需金鑰的端點（`eyes.NO_KEY`）是自家機器，關著是正常的。
+                keyless = key == eyes.NO_KEY
+                code, _body = _http_get(
+                    f"{host.rstrip('/')}/models",
+                    {} if keyless else {"Authorization": f"Bearer {key}"}, timeout=10)
                 out[name] = code
-            bad = {k: v for k, v in out.items() if v != 200}
+                if keyless and code == 0:
+                    off.append(name)
+            bad = {k: v for k, v in out.items() if v != 200 and k not in off}
             # 為什麼要真的打一次：2026-08-08 第二雙眼睛的 fallback 沿用
             # EMBEDDING_BINDING_API_KEY，embedding 換成本機後那把不再是 OpenAI
             # 金鑰 —— 設定看起來完好、401 要到下次進料才浮出來。
-            return not bad, ("兩個端點都回 200" if not bad else
-                             f"不正常：{bad}（-1 沒設定／0 連不上／401 金鑰無效）"), out
+            if bad:
+                return False, f"不正常：{bad}（-1 沒設定／0 連不上／401 金鑰無效）", out
+            if off:
+                return None, (f"{'、'.join(off)}的自家端點沒開，驗不了"
+                              "（跑的時候當作沒有第三票，不擋流程）"), out
+            return True, "兩個端點都回 200", out
 
         @self.check("A-30", "hard", "`.env` 與 `.env.example` 的鍵名一致")
         def _() -> tuple[bool, str, dict]:

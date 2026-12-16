@@ -178,11 +178,11 @@ def control_sets(eqs: list[dict], groups: list[dict],
 def cmd_control(eqs: list[dict], groups: list[dict], n: int) -> int:
     """模型投票之前的體檢。**沒過的不准拿去擴大樣本。**"""
     from pp import eqjudge
-    from pp.eyes import assert_distinct, eye_c_from_env, eyes_from_env
+    from pp.eyes import assert_distinct, available_eye_c, eyes_from_env
 
     env = load_env(REPO)
     panel = [*eyes_from_env(env)]
-    if (third := eye_c_from_env(env)) is not None:
+    if (third := available_eye_c(env)) is not None:
         panel.append(third)
     assert_distinct(panel)          # 同家族＝一個人投三票
 
@@ -199,7 +199,7 @@ def cmd_control(eqs: list[dict], groups: list[dict], n: int) -> int:
         ok &= res.usable
         if res.same_ok or res.same_wrong:      # 有跑起來的才算數
             misses.append(set(res.same_misses))
-    print("結論：" + ("三隻都堪用，可以往下做投票擴樣。" if ok else
+    print("結論：" + ("每一隻都堪用，可以往下做投票擴樣。" if ok else
                      "**有眼睛沒過體檢** —— 先處理它，不要用它的票。"))
 
     # **三家獨立地打槍同一題，指的多半不是模型太嚴。**
@@ -246,11 +246,11 @@ def _cross_source_pair(group: dict, eqs_by_key: dict) -> tuple[str, str] | None:
 def cmd_audit(eqs: list[dict], groups: list[dict], out: Path | None) -> int:
     """讓模型把每一組 Tier A 都審一遍，看骨架具體度與「是不是同一條」在哪裡分開。"""
     from pp import eqjudge
-    from pp.eyes import assert_distinct, eye_c_from_env, eyes_from_env
+    from pp.eyes import assert_distinct, available_eye_c, eyes_from_env
 
     env = load_env(REPO)
     panel = [*eyes_from_env(env)]
-    if (third := eye_c_from_env(env)) is not None:
+    if (third := available_eye_c(env)) is not None:
         panel.append(third)
     assert_distinct(panel)
     by_key = {(e["doc"], e["item"]): e for e in eqs}

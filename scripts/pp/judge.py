@@ -11,6 +11,8 @@ orifice」——這種判斷不會被詞彙重疊稀釋。
 為什麼不能用 qwen 自己當裁判：它就是轉錄者。同一模型的錯誤是相關的，它會認同自己的
 幻覺。裁判必須換模型家族，這是 DeepSeek 存在的理由（實測 deepseek-v4 不吃 image_url，
 純文字；但比對的另一邊 gt_text 本來就是文字層，兩邊都是文字）。
+⚠ 2026-12-16 起眼睛 A 也是 DeepSeek（`deepseek-flash`，看得見圖）——這支裁判若要
+拿來判眼睛 A 的轉錄，已經不是不同家族，要先換裁判。
 
 **裁判本身必須先過負向控制才能信任。** 沒驗過的裁判會把 vlm.py 誠實的「我驗不了」
 換成自信的「看起來沒問題」—— 那是退步。跑 `negative_control()` 量它的鑑別力。
@@ -22,7 +24,7 @@ import os
 import re
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -123,7 +125,8 @@ def ask(gt_text: str, html: str, caption: str = "", *,
 def ask_json(system: str, user: str, *, model: str = DEFAULT_MODEL,
              host: str = DEFAULT_HOST, api_key: str | None = None,
              timeout: int = 120, effort: str = REASONING_EFFORT,
-             provider: str = "", reasoning: bool = False) -> Ruling:
+             provider: str = "", reasoning: bool = False,
+             extra: Mapping[str, object] | None = None) -> Ruling:
     """問一個模型、要回 `Ruling` 形狀的 JSON。**任何「同不同」的裁判都走這裡。**
 
     ⚠ 從 `ask()` 抽出來的（2026-08-13），行為逐欄位不變。抽出來的理由是公式那條
@@ -148,11 +151,19 @@ def ask_json(system: str, user: str, *, model: str = DEFAULT_MODEL,
     }
     if provider:
         payload["provider"] = {"order": [provider], "allow_fallbacks": False}
+    if extra:
+        # 關思考的欄位與 `reasoning_effort` 互相矛盾，有 `extra` 就不送後者。
+        del payload["reasoning_effort"]
+        payload.update(extra)
+    # `None` 是「呼叫端沒給」→ 用裁判自己的金鑰；空字串是「端點不需金鑰」→ 不送。
+    # ⚠ 混在一起會把 DeepSeek 的金鑰送到別人的端點。
+    key = _api_key() if api_key is None else api_key
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
     body = json.dumps(payload).encode()
     req = urllib.request.Request(
-        f"{host.rstrip('/')}/chat/completions", data=body,
-        headers={"Content-Type": "application/json",
-                 "Authorization": f"Bearer {api_key or _api_key()}"})
+        f"{host.rstrip('/')}/chat/completions", data=body, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             d = json.loads(r.read())
