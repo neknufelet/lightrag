@@ -21,8 +21,10 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -40,8 +42,28 @@ exit 0
 """
 
 # 假 sudo：直接執行，不提權。rm/mkdir/rsync/find 都在 tmp 底下真的跑。
+# `-n` 是真 sudo 的旗標（不問密碼），假的吃掉就好。
 _SUDO = """#!/usr/bin/env bash
+[ "$1" = "-n" ] && shift
 exec "$@"
+"""
+
+# 假 python3：**正式的發布程式絕對不能被測試叫起來**（它在 dker 上是真的存在的，
+# 會把東西送上 NAS），這裡只記一筆。「NAS 上有沒有完成紀錄」那段檢查照腳本原文
+# 跑，只把寫死的 NAS 路徑換成 tmp 底下的。
+_PYTHON = """#!/usr/bin/env bash
+case "$1" in
+  */publish_lightrag_nas.py) printf '%s\\n' "$*" >> "$PUBLISH_LOG"; exit 0 ;;
+  -c) code=${2//\\/data\\/Learning_DB\\/lightrag-coldstage/$FAKE_NAS}; shift 2
+      exec "$REAL_PYTHON" -c "$code" "$@" ;;
+esac
+echo "假 python3 不認得這個呼叫：$*" >&2
+exit 97
+"""
+
+# 假 findmnt：讓「NAS 有掛著」在任何一台機器上都成立。
+_FINDMNT = """#!/usr/bin/env bash
+echo cifs
 """
 
 
@@ -70,7 +92,9 @@ class Sandbox:
 
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
-        for name, body in (("docker", _DOCKER), ("sudo", _SUDO)):
+        for name, body in ((
+            "docker", _DOCKER), ("sudo", _SUDO), ("python3", _PYTHON),
+                ("findmnt", _FINDMNT)):
             path = bin_dir / name
             path.write_text(body, encoding="utf-8")
             path.chmod(0o755)
@@ -82,6 +106,8 @@ class Sandbox:
         self.upload_stamp = self.db_root / ".backup-cold.stamp"
         self.restore_stamp = Path(f"{self.restore_point}.stamp")
         self._bin = bin_dir
+        self.nas = tmp_path / "nas"
+        self.publish_log = tmp_path / "publish.log"
 
     def run(self, *args: str, fingerprint: str = FINGERPRINT) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
@@ -92,11 +118,24 @@ class Sandbox:
             BACKUP_STAGE_DIR=str(self.stage),
             BACKUP_RESTOREPOINT_DIR=str(self.restore_point),
             BACKUP_LOCK=str(self.tmp / "lock"),
+            PUBLISH_LOG=str(self.publish_log),
+            FAKE_NAS=str(self.nas),
+            REAL_PYTHON=sys.executable,
         )
         return subprocess.run(
             ["bash", str(self.script), *args],
             capture_output=True, text=True, env=env, timeout=120, check=False,
         )
+
+    def record_on_nas(self, fingerprint: str) -> None:
+        """仿發布程式留下的完成紀錄。"""
+        done = self.nas / "20260101T000000"
+        done.mkdir(parents=True)
+        (done / "backup.tar.gz").write_bytes(b"x")
+        (done / "manifest.json").write_text("{}", encoding="utf-8")
+        (self.nas / "latest-completed.json").write_text(json.dumps(
+            {"backup_dir": done.name, "bytes": 1, "fingerprint": fingerprint}),
+            encoding="utf-8")
 
     def stopped_containers(self) -> list[str]:
         if not self.docker_log.exists():
@@ -187,12 +226,25 @@ def test_the_daily_backup_still_skips_on_an_unchanged_fingerprint(tmp_path: Path
     """
     box = Sandbox(tmp_path)
     box.upload_stamp.write_text(FINGERPRINT + "\n", encoding="utf-8")
+    box.record_on_nas(FINGERPRINT)
 
     result = box.run()
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "跳過" in result.stdout, result.stdout
     assert box.stopped_containers() == [], "指紋沒變卻停了容器"
+
+
+def test_the_daily_backup_publishes_when_nas_has_no_record(tmp_path: Path) -> None:
+    """只有本機戳記、NAS 上沒有完成紀錄 —— 不能跳過，要停機備份並發布。"""
+    box = Sandbox(tmp_path)
+    box.upload_stamp.write_text(FINGERPRINT + "\n", encoding="utf-8")
+
+    result = box.run()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert box.stopped_containers(), result.stdout
+    assert "publish_lightrag_nas.py --stage" in box.publish_log.read_text(encoding="utf-8")
 
 
 def test_container_names_come_from_the_env_not_hardcoded(tmp_path: Path) -> None:
