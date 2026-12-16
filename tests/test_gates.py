@@ -204,6 +204,22 @@ def t_partial_anchor():
         assert latex_fix.fix_partial(s) == (s, 0, False), latex_fix.fix_partial(s)
     print("      真 ô（無配對／無分數）：一處都沒動")
 
+    # **第六種：`\hat{\varrho}`（2026-12-16 補）。** 用當時的原文當夾具
+    # （ZHS64X7A #22，全庫 2 處都在這一條裡）。
+    rho = (r"$$ u = - \frac { 1 } { \rho } \int \frac { \hat { \varrho } p } "
+           r"{ \hat { \varrho } x } \mathrm { d } t .\tag{1} $$")
+    out5, n5, _ = latex_fix.fix_partial(rho)
+    assert n5 == 2 and out5 == rho.replace(r"\hat { \varrho }", r"\partial"), (n5, out5)
+    wide = r"\frac{\widehat{\varrho} p}{\widehat{\varrho} x}"
+    assert latex_fix.fix_partial(wide)[1] == 2, latex_fix.fix_partial(wide)
+    print(f"      {out5}")
+    # 單獨一個 ρ̂（即使式子裡有分數）、成對但沒有分數構造、以及真符號 ρ̃：不動。
+    for s in (r"\hat{\varrho} = \frac{m}{V}",
+              r"\hat{\varrho}_{1} + \hat{\varrho}_{2}",
+              r"\frac{\tilde{\varrho}_{1}}{\tilde{\varrho}_{2}}"):
+        assert latex_fix.fix_partial(s) == (s, 0, False), latex_fix.fix_partial(s)
+    print("      真 ρ̂（單獨／無分數）與 ρ̃：一處都沒動")
+
     # **統計估計量要否決，而且要出聲。** deepseek 2026-08-04 對抗找碴的反例：
     # t 檢定的 σ̂ 是樣本標準差，完全符合①②，改成 ∂ 就是毀資料。
     # 本語料實測 0 命中（理論章節），但論文拉進來就會咬。

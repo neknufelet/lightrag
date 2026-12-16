@@ -171,6 +171,15 @@ def unspace(text: str) -> tuple[str, list[str]]:
 # `\widehat{o}` 本語料 0 處，一併收 —— 檔頭自己的教訓是「第一版只認
 # `\hat{\sigma}` 就宣稱零例外，那句話只對搜過的字串成立」，這次兩種都搜過了。
 #
+# **2026-12-16 補第六種寫法 `\hat{\varrho}`。** 唯讀掃全庫 472 份、逐處判讀：
+#
+#     全庫 2 處，都在 ZHS64X7A #22 同一條式子裡（第 2 頁式 (1)）：
+#     $u = -\frac{1}{\rho}\int\frac{\hat{\varrho}p}{\hat{\varrho}x}\mathrm{d}t$
+#     原始 PDF 是 ∂p/∂x。**2/2 都是 ∂，0 個是真的 ρ̂。**
+#
+# `\widehat{\varrho}` 全庫 0 處，一併收（理由同 `\widehat{o}`）。不帶帽子的
+# `\varrho` 與 `\tilde{\varrho}`（全庫 11 處）是真符號，不在模式裡。錨點沒有放寬。
+#
 # **刻意不含 `\hat{c}`（9 處）**：那一族有 3 處是真的 ĉ（F #259 的遞迴係數
 # `ĉ_n = (1-β²)k₀a/n · ĉ_{n-1}`），而且那一項**同時滿足下面兩條錨點**——
 # 擋住它的不是錨點，是「不認 c 這個字元」這個決定。這條線不能動。
@@ -179,6 +188,7 @@ HAT_SIGMA = re.compile(
     r"|\\(?:wide)?hat\s*\{\s*\\partial\s*\}"     # ∂ 頭上多一頂帽子
     r"|\\widehat\s*\{\s*c\s*\}"                  # 只有 widehat 的 c，不含 \hat{c}
     r"|\\(?:wide)?hat\s*\{\s*o\s*\}"              # ∂ 讀成戴帽子的 o
+    r"|\\(?:wide)?hat\s*\{\s*\\varrho\s*\}"      # ∂ 讀成戴帽子的 ϱ
 )
 # 分數／斜線構造。偏微分**必然**寫成分子分母，這是錨點的另一半。
 _FRACTION = re.compile(r"\\[Bb]igg?/|\\frac|/")
